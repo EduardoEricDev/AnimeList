@@ -2,7 +2,14 @@
    Render Module - Gallery Cards, Notion Table, Status Pills & Badges
    ========================================================================== */
 
-import { Api } from './api.js';
+import {
+  Api,
+  WEEKDAY_NAMES,
+  WEEKDAY_SHORT_NAMES,
+  WEEKDAY_ORDER,
+  getEffectiveAiringDay,
+  formatAiringTime
+} from './api.js';
 
 const STATUS_LABELS = {
   watching: 'Assistindo',
@@ -22,11 +29,48 @@ export const Render = {
   },
 
   /**
+   * Formats airing release day badge for ongoing animes
+   */
+  createAiringBadgeHTML(anime, { showUnknown = false, compact = true } = {}) {
+    if (!anime || !anime.isOngoing) return '';
+    const day = getEffectiveAiringDay(anime);
+    const today = new Date().getDay();
+
+    if (day === null) {
+      if (!showUnknown) return '';
+      return `<span class="airing-day-badge unknown-day" title="Atualmente em exibição (dia exato não informado pela API)">📺 Em exibição</span>`;
+    }
+
+    const isToday = day === today;
+    const timeStr = formatAiringTime(anime.nextAiringAt);
+    const fullDay = WEEKDAY_NAMES[day];
+    const shortDay = WEEKDAY_SHORT_NAMES[day];
+    const titleText = `Lança toda ${fullDay}${timeStr ? ` às ${timeStr}` : ''}`;
+    const label = compact
+      ? (isToday ? `Hoje • ${shortDay}` : shortDay)
+      : (isToday ? `Hoje • ${fullDay}` : fullDay);
+
+    return `<span class="airing-day-badge ${isToday ? 'is-today' : ''}" title="${this.escapeHTML(titleText)}">📺 ${label}</span>`;
+  },
+
+  /**
+   * Renders loading indicator for personal airing verification
+   */
+  renderPersonalAiringLoading(container) {
+    container.innerHTML = `
+      <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 4.5rem 1rem; gap: 1rem; color: var(--text-secondary);">
+        <div class="search-spinner" style="display: block; width: 34px; height: 34px; border-width: 3px; position: static; transform: none;"></div>
+        <p style="font-size: 0.95rem; font-weight: 500;">Verificando quais animes da sua lista estão ativos em exibição...</p>
+      </div>
+    `;
+  },
+
+  /**
    * Renders the gallery grid view
    */
-  renderGallery(animes, container) {
+  renderGallery(animes, container, emptyOptions = {}) {
     if (animes.length === 0) {
-      container.innerHTML = this.getEmptyStateHTML();
+      container.innerHTML = this.getEmptyStateHTML(emptyOptions);
       return;
     }
 
@@ -90,6 +134,7 @@ export const Render = {
 
         <div class="anime-card-content">
           <h3 class="anime-card-title" title="${this.escapeHTML(anime.title)}">${this.escapeHTML(anime.title)}</h3>
+          ${anime.isOngoing ? `<div class="anime-card-airing-row">${this.createAiringBadgeHTML(anime, { showUnknown: true, compact: true })}</div>` : ''}
           
           <div class="anime-card-progress">
             <div class="progress-header">
@@ -108,9 +153,9 @@ export const Render = {
   /**
    * Renders the Notion Table view
    */
-  renderTable(animes, container) {
+  renderTable(animes, container, emptyOptions = {}) {
     if (animes.length === 0) {
-      container.innerHTML = this.getEmptyStateHTML();
+      container.innerHTML = this.getEmptyStateHTML(emptyOptions);
       return;
     }
 
@@ -196,7 +241,12 @@ export const Render = {
             </div>
           ` : '<span style="color:var(--text-muted); font-size:0.8rem;">—</span>'}
         </td>
-        <td><span style="font-size:0.82rem; color:var(--text-secondary);">${seasonText}</span></td>
+        <td>
+          <div style="display: flex; flex-direction: column; gap: 0.25rem; align-items: flex-start;">
+            <span style="font-size:0.82rem; color:var(--text-secondary);">${seasonText}</span>
+            ${anime.isOngoing ? this.createAiringBadgeHTML(anime, { showUnknown: true, compact: true }) : ''}
+          </div>
+        </td>
         <td>${genresHTML}</td>
         <td style="text-align: center;">
           <span style="font-size: 0.78rem; color: var(--text-muted); background: var(--bg-surface); padding: 2px 7px; border-radius: 4px; border: 1px solid var(--border-subtle);">
@@ -235,7 +285,20 @@ export const Render = {
   /**
    * Empty state HTML
    */
-  getEmptyStateHTML() {
+  getEmptyStateHTML(options = {}) {
+    if (options.hasAiringFilter) {
+      return `
+        <div class="empty-state">
+          <div class="empty-icon">📺</div>
+          <h3 class="empty-title">Nenhum anime em exibição encontrado</h3>
+          <p class="empty-desc">Nenhum anime da sua lista está ativo lançando para este filtro de dia da semana${options.hasStatusFilter ? ' e status selecionado' : ''}.</p>
+          <button type="button" class="btn btn-primary" data-action="clear-airing-day-filter">
+            Mostrar Todos os Animes
+          </button>
+        </div>
+      `;
+    }
+
     return `
       <div class="empty-state">
         <div class="empty-icon">📂</div>
@@ -252,7 +315,7 @@ export const Render = {
   /**
    * Renders the Recent Releases explorer view
    */
-  renderRecentReleases(recentAnimes, localAnimes, container, { category = 'seasonal', year = new Date().getFullYear(), season = 'all' } = {}, isLoading = false) {
+  renderRecentReleases(recentAnimes, localAnimes, container, { category = 'seasonal', year = new Date().getFullYear(), season = 'all', airingDay = 'all' } = {}, isLoading = false) {
     const systemYear = new Date().getFullYear();
     const maxYear = Math.max(systemYear, 2026);
     const yearsList = [];
@@ -262,6 +325,7 @@ export const Render = {
     const currentYearNum = Number(year) || systemYear;
     const seasonInfo = Api.getSeasonInfo(currentYearNum);
     const hasPastSeasons = seasonInfo.pastSeasons.length > 0;
+    const todayDay = new Date().getDay();
 
     const headerHtml = `
       <div class="recent-releases-header">
@@ -308,6 +372,32 @@ export const Render = {
               </div>
             </div>
           ` : ''}
+
+          <!-- Weekday Filter Pills (when category === 'airing') -->
+          ${category === 'airing' ? `
+            <div class="airing-days-filter" role="group" aria-label="Filtrar por dia de lançamento">
+              <span class="recent-select-label">Lançamento:</span>
+              <div class="airing-days-pills">
+                <button type="button" class="day-filter-btn ${airingDay === 'all' ? 'active' : ''}" data-airing-day="all">
+                  Todos
+                </button>
+                ${WEEKDAY_ORDER.map(dayNum => {
+                  const isToday = dayNum === todayDay;
+                  const isActive = String(airingDay) === String(dayNum);
+                  return `
+                    <button
+                      type="button"
+                      class="day-filter-btn ${isActive ? 'active' : ''} ${isToday ? 'is-today' : ''}"
+                      data-airing-day="${dayNum}"
+                      title="${WEEKDAY_NAMES[dayNum]}${isToday ? ' (Hoje)' : ''}"
+                    >
+                      ${WEEKDAY_SHORT_NAMES[dayNum]}${isToday ? '<span class="today-dot" aria-hidden="true"></span>' : ''}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          ` : ''}
         </div>
 
         <div class="recent-info-badge">
@@ -325,13 +415,26 @@ export const Render = {
         </div>
       `;
     } else if (!recentAnimes || recentAnimes.length === 0) {
-      contentHtml = `
-        <div class="empty-state">
-          <div class="empty-icon">🌐</div>
-          <h3 class="empty-title">Nenhum anime encontrado para este filtro</h3>
-          <p class="empty-desc">Tente selecionar outro ano ou temporada nos controles acima.</p>
-        </div>
-      `;
+      if (category === 'airing' && airingDay !== 'all') {
+        contentHtml = `
+          <div class="empty-state">
+            <div class="empty-icon">📅</div>
+            <h3 class="empty-title">Nenhum anime em exibição encontrado para este dia</h3>
+            <p class="empty-desc">Nenhum anime ativo encontrado para ${WEEKDAY_NAMES[Number(airingDay)] || 'este dia'} com os filtros atuais.</p>
+            <button type="button" class="btn btn-primary" data-action="clear-recent-airing-day">
+              Ver Todos os Dias
+            </button>
+          </div>
+        `;
+      } else {
+        contentHtml = `
+          <div class="empty-state">
+            <div class="empty-icon">🌐</div>
+            <h3 class="empty-title">Nenhum anime encontrado para este filtro</h3>
+            <p class="empty-desc">Tente selecionar outro ano ou temporada nos controles acima.</p>
+          </div>
+        `;
+      }
     } else {
       contentHtml = `
         <div class="anime-gallery-grid">
@@ -390,6 +493,7 @@ export const Render = {
               <span class="recent-format-badge">
                 ${anime.format} • ${totalEps}
               </span>
+              ${this.createAiringBadgeHTML(anime, { showUnknown: false, compact: true })}
             </div>
           </div>
         </div>

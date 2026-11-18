@@ -3,7 +3,7 @@
    ========================================================================== */
 
 import { Storage } from './storage.js';
-import { Api } from './api.js';
+import { Api, WEEKDAY_NAMES, getEffectiveAiringDay, formatAiringTime } from './api.js';
 
 const EP_CHUNK_SIZE = 100;
 
@@ -452,6 +452,9 @@ export const Modal = {
       studio: this.pendingAnimeData?.studio || 'Manual',
       format: this.pendingAnimeData?.format || 'TV',
       totalEpisodes: totalEps,
+      isOngoing: Boolean(this.pendingAnimeData?.isOngoing),
+      nextAiringAt: this.pendingAnimeData?.nextAiringAt || null,
+      airingDay: typeof this.pendingAnimeData?.airingDay === 'number' ? this.pendingAnimeData.airingDay : null,
       currentEpisode: statusSelect.value === 'completed' ? totalEps : 0,
       favorite: false,
       genres: genres,
@@ -572,6 +575,23 @@ export const Modal = {
     const propStudio = document.getElementById('propDetailStudio');
     if (propStudio) propStudio.textContent = anime.studio || 'Desconhecido';
 
+    const propAiringRow = document.getElementById('propDetailAiringRow');
+    const propAiring = document.getElementById('propDetailAiring');
+    if (propAiringRow && propAiring) {
+      if (anime.isOngoing) {
+        const day = getEffectiveAiringDay(anime);
+        const timeStr = formatAiringTime(anime.nextAiringAt);
+        if (day !== null) {
+          propAiring.textContent = `📺 Toda ${WEEKDAY_NAMES[day]}${timeStr ? ` às ${timeStr}` : ''}`;
+        } else {
+          propAiring.textContent = '📺 Atualmente em exibição';
+        }
+        propAiringRow.style.display = '';
+      } else {
+        propAiringRow.style.display = 'none';
+      }
+    }
+
     const propGenres = document.getElementById('propDetailGenres');
     if (propGenres) {
       propGenres.innerHTML = anime.genres && anime.genres.length > 0
@@ -598,7 +618,10 @@ export const Modal = {
         enriched.studio !== anime.studio ||
         JSON.stringify(enriched.genres || []) !== JSON.stringify(anime.genres || []) ||
         enriched.bannerImage !== anime.bannerImage ||
-        enriched.synopsis !== anime.synopsis;
+        enriched.synopsis !== anime.synopsis ||
+        Boolean(enriched.isOngoing) !== Boolean(anime.isOngoing) ||
+        (enriched.nextAiringAt || null) !== (anime.nextAiringAt || null) ||
+        (enriched.airingDay ?? null) !== (anime.airingDay ?? null);
 
       if (changed) {
         if (isDraft) {

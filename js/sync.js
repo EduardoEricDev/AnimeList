@@ -38,12 +38,26 @@ export const Sync = {
       }
 
       if (Array.isArray(data.animes)) {
+        const localById = new Map(localAnimes.map(a => [a.id, a]));
+        const mergedWithAiring = data.animes.map(item => {
+          const local = localById.get(item.id);
+          if (!local) return item;
+          return {
+            ...item,
+            isOngoing: typeof item.isOngoing === 'boolean' ? item.isOngoing : Boolean(local.isOngoing),
+            nextAiringAt: item.nextAiringAt || local.nextAiringAt || null,
+            airingDay: typeof item.airingDay === 'number'
+              ? item.airingDay
+              : (typeof local.airingDay === 'number' ? local.airingDay : null)
+          };
+        });
+
         // Atualiza os dados locais com o resultado mesclado da nuvem
-        Storage.saveAll(data.animes);
+        Storage.saveAll(mergedWithAiring);
         
         // Notifica a aplicação para atualizar a visualização
         window.dispatchEvent(new CustomEvent('animelist:synced', {
-          detail: { animes: data.animes, count: data.count }
+          detail: { animes: mergedWithAiring, count: data.count }
         }));
       }
 

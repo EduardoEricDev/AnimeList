@@ -6,6 +6,91 @@ const KITSU_BASE_URL = 'https://kitsu.io/api/edge';
 const ANILIST_URL = 'https://graphql.anilist.co';
 const JIKAN_BASE_URL = 'https://api.jikan.moe/v4';
 const KITSU_INCLUDES = 'categories,animeProductions.producer';
+const AIRING_CACHE_TTL_MS = 15 * 60 * 1000;
+
+export const WEEKDAY_NAMES = [
+  'Domingo',
+  'Segunda-feira',
+  'Terça-feira',
+  'Quarta-feira',
+  'Quinta-feira',
+  'Sexta-feira',
+  'Sábado'
+];
+
+export const WEEKDAY_SHORT_NAMES = [
+  'Dom',
+  'Seg',
+  'Ter',
+  'Qua',
+  'Qui',
+  'Sex',
+  'Sáb'
+];
+
+export const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+
+const JIKAN_DAY_MAP = {
+  sunday: 0,
+  sundays: 0,
+  monday: 1,
+  mondays: 1,
+  tuesday: 2,
+  tuesdays: 2,
+  wednesday: 3,
+  wednesdays: 3,
+  thursday: 4,
+  thursdays: 4,
+  friday: 5,
+  fridays: 5,
+  saturday: 6,
+  saturdays: 6
+};
+
+export function getAiringDayFromTimestamp(unixSeconds) {
+  if (!unixSeconds || typeof unixSeconds !== 'number') return null;
+  const date = new Date(unixSeconds * 1000);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.getDay();
+}
+
+export function getEffectiveAiringDay(anime) {
+  if (!anime || !anime.isOngoing) return null;
+  if (typeof anime.nextAiringAt === 'number' && anime.nextAiringAt > 0) {
+    return getAiringDayFromTimestamp(anime.nextAiringAt);
+  }
+  if (typeof anime.airingDay === 'number' && anime.airingDay >= 0 && anime.airingDay <= 6) {
+    return anime.airingDay;
+  }
+  return null;
+}
+
+export function formatAiringTime(unixSeconds) {
+  if (!unixSeconds || typeof unixSeconds !== 'number') return '';
+  const date = new Date(unixSeconds * 1000);
+  if (Number.isNaN(date.getTime())) return '';
+  const hours = String(date.getHours()).padStart(2, '0');
+  const mins = String(date.getMinutes()).padStart(2, '0');
+  return `${hours}:${mins}`;
+}
+
+function parseJikanBroadcastDay(broadcast) {
+  if (!broadcast || !broadcast.day) return null;
+  const key = String(broadcast.day).trim().toLowerCase();
+  const baseDay = JIKAN_DAY_MAP[key];
+  if (typeof baseDay !== 'number') return null;
+
+  const timeMatch = String(broadcast.time || '').match(/^(\d{1,2}):(\d{2})$/);
+  if (!timeMatch || (broadcast.timezone && broadcast.timezone !== 'Asia/Tokyo')) {
+    return baseDay;
+  }
+
+  // Convert JST (UTC+9) day+time to local weekday using a reference Sunday (2024-01-07)
+  const hour = parseInt(timeMatch[1], 10);
+  const minute = parseInt(timeMatch[2], 10);
+  const utcMs = Date.UTC(2024, 0, 7 + baseDay, hour - 9, minute);
+  return new Date(utcMs).getDay();
+}
 
 const SEASON_TRANSLATIONS = {
   winter: 'Inverno',
@@ -66,7 +151,7 @@ const ANILIST_MEDIA_FIELDS = `
   title { romaji english native }
   episodes
   status
-  nextAiringEpisode { episode }
+  nextAiringEpisode { episode airingAt }
   genres
   studios(isMain: true) { nodes { name } }
   season
@@ -238,6 +323,16 @@ export const Api = {
     if (!merged.year && source.year) {
       merged.year = source.year;
     }
+    if (typeof source.isOngoing === 'boolean') {
+      merged.isOngoing = source.isOngoing;
+      if (source.isOngoing) {
+        if (source.nextAiringAt) merged.nextAiringAt = source.nextAiringAt;
+        if (typeof source.airingDay === 'number') merged.airingDay = source.airingDay;
+      } else {
+        merged.nextAiringAt = null;
+        merged.airingDay = null;
+      }
+    }
     return merged;
   },
 
@@ -399,8 +494,20 @@ export const Api = {
   async getSeasonalReleases({ year = new Date().getFullYear(), season = 'all', category = 'current_year', airingFilter = 'all' } = {}) {
     const yearNum = Number(year) || new Date().getFullYear();
 
-    // 1. Airing category (up to 100 currently airing animes in one request via AniList)
+    // 1. Airing category (up to 150 currently airing animes in one request via AniList)
     if (category === 'airing') {
+      const cacheValid = this._airingCatalogCache &&
+        Array.isArray(this._airingCatalogCache.items) &&
+        this._airingCatalogCache.items.length > 0 &&
+        (Date.now() - this._airingCatalogCache.fetchedAt) < AIRING_CACHE_TTL_MS;
+
+      if (cacheValid) {
+        const cachedItems = this._airingCatalogCache.items;
+        return airingFilter === 'year'
+          ? cachedItems.filter(item => item.year === yearNum)
+          : cachedItems;
+      }
+
       try {
         const data = await this.queryAniList(`
           query {
@@ -414,9 +521,18 @@ export const Api = {
                 ${ANILIST_MEDIA_FIELDS}
               }
             }
+            p3: Page(page: 3, perPage: 50) {
+              media(status: RELEASING, type: ANIME, isAdult: false, format_not: MUSIC, sort: [POPULARITY_DESC]) {
+                ${ANILIST_MEDIA_FIELDS}
+              }
+            }
           }
         `);
-        const rawList = [...(data?.p1?.media || []), ...(data?.p2?.media || [])];
+        const rawList = [
+          ...(data?.p1?.media || []),
+          ...(data?.p2?.media || []),
+          ...(data?.p3?.media || [])
+        ];
         const seenIds = new Set();
         let items = [];
         for (const m of rawList) {
@@ -425,10 +541,12 @@ export const Api = {
             items.push(this.formatAniListData(m));
           }
         }
-        if (airingFilter === 'year') {
-          items = items.filter(item => item.year === yearNum);
+        if (items.length > 0) {
+          this._airingCatalogCache = { items, fetchedAt: Date.now() };
+          return airingFilter === 'year'
+            ? items.filter(item => item.year === yearNum)
+            : items;
         }
-        if (items.length > 0) return items;
       } catch (err) {
         console.warn('AniList airing falhou, tentando fallback Kitsu:', err);
       }
@@ -657,6 +775,8 @@ export const Api = {
       format: attr.subtype || attr.showType || 'TV',
       totalEpisodes: attr.episodeCount || 0,
       isOngoing: attr.status === 'current',
+      nextAiringAt: null,
+      airingDay: null,
       currentEpisode: 0,
       favorite: false,
       genres: genres,
@@ -710,6 +830,12 @@ export const Api = {
       });
     }
 
+    const isOngoing = media.status === 'RELEASING';
+    const nextAiringAt = isOngoing && media.nextAiringEpisode?.airingAt
+      ? media.nextAiringEpisode.airingAt
+      : null;
+    const airingDay = nextAiringAt ? getAiringDayFromTimestamp(nextAiringAt) : null;
+
     return {
       id: 'anilist-' + (media.id || Date.now()),
       title: mainTitle,
@@ -724,7 +850,9 @@ export const Api = {
       studio: studio,
       format: media.format || 'TV',
       totalEpisodes: totalEpisodes,
-      isOngoing: media.status === 'RELEASING',
+      isOngoing: isOngoing,
+      nextAiringAt: nextAiringAt,
+      airingDay: airingDay,
       currentEpisode: 0,
       favorite: false,
       genres: genres,
@@ -759,6 +887,9 @@ export const Api = {
                    item.trailer?.images?.large_image_url ||
                    cover;
 
+    const isOngoing = Boolean(item.airing);
+    const airingDay = isOngoing ? parseJikanBroadcastDay(item.broadcast) : null;
+
     return {
       id: 'jikan-' + (item.mal_id || Date.now()),
       title: item.title_english || item.title || 'Sem título',
@@ -774,7 +905,9 @@ export const Api = {
       studio: studio,
       format: item.type || 'TV',
       totalEpisodes: item.episodes || 0,
-      isOngoing: Boolean(item.airing),
+      isOngoing: isOngoing,
+      nextAiringAt: null,
+      airingDay: airingDay,
       currentEpisode: 0,
       favorite: false,
       genres: genres,
@@ -785,5 +918,169 @@ export const Api = {
       ] : [],
       episodesData: {}
     };
+  },
+
+  /**
+   * Batch-fetches live airing status & nextAiringEpisode for AniList IDs
+   */
+  async fetchAniListAiringByIds(anilistIds) {
+    if (!Array.isArray(anilistIds) || anilistIds.length === 0) return new Map();
+    const map = new Map();
+    const chunkSize = 50;
+
+    for (let i = 0; i < anilistIds.length; i += chunkSize) {
+      const chunk = anilistIds.slice(i, i + chunkSize);
+      try {
+        const data = await this.queryAniList(`
+          query ($ids: [Int]) {
+            Page(page: 1, perPage: 50) {
+              media(id_in: $ids, type: ANIME) {
+                id
+                status
+                episodes
+                nextAiringEpisode { episode airingAt }
+              }
+            }
+          }
+        `, { ids: chunk });
+        const list = data?.Page?.media || [];
+        for (const m of list) {
+          if (m && m.id) {
+            const isOngoing = m.status === 'RELEASING';
+            const nextAiringAt = isOngoing && m.nextAiringEpisode?.airingAt ? m.nextAiringEpisode.airingAt : null;
+            const airedFromNext = m.nextAiringEpisode?.episode ? Math.max(0, m.nextAiringEpisode.episode - 1) : 0;
+            map.set(m.id, {
+              isOngoing,
+              nextAiringAt,
+              airingDay: nextAiringAt ? getAiringDayFromTimestamp(nextAiringAt) : null,
+              totalEpisodes: m.episodes || airedFromNext || 0
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('Falha ao consultar lote de IDs no AniList:', err);
+      }
+    }
+    return map;
+  },
+
+  /**
+   * Verifies live airing status & release day for animes in the user's personal list
+   * without mutating updatedAt so sorting remains stable.
+   */
+  async syncPersonalAiringStatus(animes) {
+    if (!Array.isArray(animes) || animes.length === 0) {
+      return { animes, changed: false };
+    }
+
+    const airingCatalog = await this.getSeasonalReleases({ category: 'airing' });
+    const airingById = new Map();
+    for (const item of airingCatalog) {
+      if (item && item.id) airingById.set(item.id, item);
+    }
+
+    const unmatchedAnilistIds = [];
+    const unmatchedAnilistSet = new Set();
+    const unmatchedNonAnilist = [];
+    const currentYear = new Date().getFullYear();
+
+    const matchedUpdates = new Map();
+
+    for (const anime of animes) {
+      if (!anime) continue;
+      let match = airingById.get(anime.id) || null;
+      if (!match && airingCatalog.length > 0) {
+        match = this.findBestMatch(anime, airingCatalog);
+      }
+
+      if (match) {
+        matchedUpdates.set(anime.id, {
+          isOngoing: Boolean(match.isOngoing),
+          nextAiringAt: match.nextAiringAt || null,
+          airingDay: getEffectiveAiringDay(match),
+          totalEpisodes: match.totalEpisodes || 0
+        });
+        continue;
+      }
+
+      const alMatch = String(anime.id || '').match(/^anilist-(\d+)$/);
+      if (alMatch) {
+        const alId = parseInt(alMatch[1], 10);
+        if (!unmatchedAnilistSet.has(alId)) {
+          unmatchedAnilistSet.add(alId);
+          unmatchedAnilistIds.push(alId);
+        }
+      } else if (
+        anime.studio !== 'Manual' &&
+        (anime.isOngoing === true ||
+          ((anime.status === 'watching' || anime.status === 'plan_to_watch' || anime.status === 'paused') &&
+           (!anime.year || anime.year >= currentYear - 1)))
+      ) {
+        unmatchedNonAnilist.push(anime);
+      }
+    }
+
+    // Batch-check unmatched AniList IDs in 1-2 GraphQL calls
+    const anilistLiveMap = await this.fetchAniListAiringByIds(unmatchedAnilistIds);
+
+    // Check a bounded number of unmatched non-AniList entries (e.g. Kitsu/Jikan) via AniList search
+    const nonAnilistLiveMap = new Map();
+    const toSearch = unmatchedNonAnilist.slice(0, 15);
+    for (const anime of toSearch) {
+      const term = anime.canonicalTitle || extractParenTitle(anime.originalTitle) || anime.title;
+      if (!term) continue;
+      const results = await this.searchAniList(term, 4);
+      const best = this.findBestMatch(anime, results);
+      if (best) {
+        nonAnilistLiveMap.set(anime.id, {
+          isOngoing: Boolean(best.isOngoing),
+          nextAiringAt: best.nextAiringAt || null,
+          airingDay: getEffectiveAiringDay(best),
+          totalEpisodes: best.totalEpisodes || 0
+        });
+      }
+    }
+
+    let changed = false;
+    const updatedAnimes = animes.map(anime => {
+      if (!anime) return anime;
+      let live = matchedUpdates.get(anime.id) || null;
+      if (!live) {
+        const alMatch = String(anime.id || '').match(/^anilist-(\d+)$/);
+        if (alMatch) {
+          live = anilistLiveMap.get(parseInt(alMatch[1], 10)) || null;
+        } else {
+          live = nonAnilistLiveMap.get(anime.id) || null;
+        }
+      }
+
+      if (!live) return anime;
+
+      const nextOngoing = Boolean(live.isOngoing);
+      const nextAt = nextOngoing ? (live.nextAiringAt || null) : null;
+      const nextDay = nextOngoing ? (typeof live.airingDay === 'number' ? live.airingDay : null) : null;
+      const nextTotal = (live.totalEpisodes > (anime.totalEpisodes || 0) && (nextOngoing || !anime.totalEpisodes))
+        ? live.totalEpisodes
+        : anime.totalEpisodes;
+
+      if (
+        Boolean(anime.isOngoing) !== nextOngoing ||
+        (anime.nextAiringAt || null) !== nextAt ||
+        (anime.airingDay ?? null) !== nextDay ||
+        nextTotal !== anime.totalEpisodes
+      ) {
+        changed = true;
+        return {
+          ...anime,
+          isOngoing: nextOngoing,
+          nextAiringAt: nextAt,
+          airingDay: nextDay,
+          totalEpisodes: nextTotal
+        };
+      }
+      return anime;
+    });
+
+    return { animes: updatedAnimes, changed };
   }
 };

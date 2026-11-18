@@ -139,6 +139,19 @@
         </div>
 
         <div class="sub-controls-right">
+          <!-- Airing / Release Day Filter (personal list) -->
+          <select id="personalAiringDaySelect" class="select-input" aria-label="Filtrar por dia de lançamento (em exibição)" title="Filtrar animes da sua lista que estão em exibição por dia da semana">
+            <option value="all">📅 Lançamento: Todos</option>
+            <option value="airing">📺 Em exibição (Qualquer dia)</option>
+            <option value="1">📺 Segunda-feira</option>
+            <option value="2">📺 Terça-feira</option>
+            <option value="3">📺 Quarta-feira</option>
+            <option value="4">📺 Quinta-feira</option>
+            <option value="5">📺 Sexta-feira</option>
+            <option value="6">📺 Sábado</option>
+            <option value="0">📺 Domingo</option>
+          </select>
+
           <!-- Sort dropdown -->
           <select id="sortSelect" class="select-input" aria-label="Ordenar animes">
             <option value="updated">Mais Recentes</option>
@@ -362,6 +375,14 @@
             Estúdio
           </span>
           <div class="prop-value" id="propDetailStudio">—</div>
+        </div>
+
+        <div class="notion-prop-item" id="propDetailAiringRow" style="display: none;">
+          <span class="prop-label">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"></rect><polyline points="17 2 12 7 7 2"></polyline></svg>
+            Exibição
+          </span>
+          <div class="prop-value" id="propDetailAiring">—</div>
         </div>
 
         <div class="notion-prop-item" style="grid-column: 1 / -1;">

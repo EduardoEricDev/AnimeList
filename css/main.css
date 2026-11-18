@@ -517,6 +517,74 @@ body {
   flex-shrink: 0;
 }
 
+/* Weekday Filter Pills (Em Exibição Agora) */
+.airing-days-filter {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  border-left: 1px solid var(--border-medium);
+  padding-left: 0.85rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.airing-days-pills {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.day-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0.34rem 0.65rem;
+  border-radius: var(--border-radius-pill);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  white-space: nowrap;
+}
+
+.day-filter-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+  border-color: var(--border-medium);
+}
+
+.day-filter-btn.is-today {
+  border-color: rgba(77, 171, 154, 0.45);
+  color: #7cd6c4;
+}
+
+.day-filter-btn.active {
+  background: var(--accent-primary);
+  color: #ffffff;
+  border-color: var(--accent-primary);
+  box-shadow: 0 1px 4px var(--accent-glow);
+}
+
+.today-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4dab9a;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.day-filter-btn.active .today-dot {
+  background: #ffffff;
+}
+
 .recent-info-badge {
   font-size: 0.82rem;
   color: var(--text-muted);
@@ -811,6 +879,19 @@ body:has(.fab-add-anime.visible) .toast-container {
     flex-direction: column;
     align-items: stretch;
     gap: 0.6rem;
+  }
+  .airing-days-filter {
+    border-left: none;
+    padding-left: 0;
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 0.75rem;
+    width: 100%;
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+  .airing-days-pills {
+    width: 100%;
   }
   .recent-select-wrap {
     width: 100%;

@@ -5,7 +5,7 @@
 import { Storage } from './storage.js';
 import { Render } from './render.js';
 import { Modal } from './modal.js';
-import { Api } from './api.js';
+import { Api, getEffectiveAiringDay } from './api.js';
 import { Auth } from './auth.js';
 import { Sync } from './sync.js';
 
@@ -16,10 +16,14 @@ class App {
     this.currentView = 'gallery';
     this.searchQuery = '';
     this.sortBy = 'updated';
+    this.personalAiringDay = 'all'; // 'all' | 'airing' | '0'..'6'
+    this.personalAiringSyncState = 'idle'; // 'idle' | 'syncing' | 'done'
+    this._personalSyncPromise = null;
     const systemYear = new Date().getFullYear();
     this.recentCategory = 'seasonal'; // 'seasonal' | 'airing' | 'trending'
     this.recentYear = systemYear;
     this.recentSeason = 'all';        // 'all' | 'past' | 'winter' | 'spring' | 'summer' | 'fall'
+    this.recentAiringDay = 'all';     // 'all' | '0'..'6'
     this.recentAnimesCache = {};
     this.isLoadingRecent = false;
     this.authMode = 'login';          // 'login' | 'register'
@@ -32,6 +36,7 @@ class App {
       Sync.triggerDebouncedSync();
     });
 
+    this.annotateTodayOption();
     this.bindHeaderActions();
     this.bindAuthActions();
     this.bindFilterTabs();
@@ -43,6 +48,7 @@ class App {
     // Listen for cloud sync completion
     window.addEventListener('animelist:synced', () => {
       this.refreshUI();
+      this.ensurePersonalAiringSynced(true);
     });
 
     // Check cloud session & initial sync
@@ -62,6 +68,83 @@ class App {
     // Initial render
     this.renderAuthHeader();
     this.refreshUI();
+
+    // Lazily verify live airing status & release days for personal list
+    setTimeout(() => {
+      this.ensurePersonalAiringSynced();
+    }, 150);
+  }
+
+  annotateTodayOption() {
+    const select = document.getElementById('personalAiringDaySelect');
+    if (!select) return;
+    const todayStr = String(new Date().getDay());
+    const todayOpt = Array.from(select.options).find(opt => opt.value === todayStr);
+    if (todayOpt && !todayOpt.textContent.includes('(Hoje)')) {
+      todayOpt.textContent = `${todayOpt.textContent} (Hoje)`;
+    }
+  }
+
+  async ensurePersonalAiringSynced(force = false) {
+    if (!force && this.personalAiringSyncState === 'done') return;
+    if (this._personalSyncPromise && !force) return this._personalSyncPromise;
+
+    const currentList = Storage.getAll();
+    if (currentList.length === 0) {
+      this.personalAiringSyncState = 'done';
+      return;
+    }
+
+    this.personalAiringSyncState = 'syncing';
+    if (this.personalAiringDay !== 'all' && this.currentFilter !== 'recent_releases') {
+      this.refreshUI();
+    }
+
+    const runSync = async () => {
+      try {
+        const snapshot = Storage.getAll();
+        const { animes: syncedList, changed } = await Api.syncPersonalAiringStatus(snapshot);
+        if (changed) {
+          const syncedById = new Map(syncedList.map(a => [a.id, a]));
+          const latest = Storage.getAll();
+          let applied = false;
+          const mergedLatest = latest.map(item => {
+            const updated = syncedById.get(item.id);
+            if (!updated) return item;
+            if (
+              Boolean(item.isOngoing) !== Boolean(updated.isOngoing) ||
+              (item.nextAiringAt || null) !== (updated.nextAiringAt || null) ||
+              (item.airingDay ?? null) !== (updated.airingDay ?? null) ||
+              item.totalEpisodes !== updated.totalEpisodes
+            ) {
+              applied = true;
+              return {
+                ...item,
+                isOngoing: updated.isOngoing,
+                nextAiringAt: updated.nextAiringAt,
+                airingDay: updated.airingDay,
+                totalEpisodes: updated.totalEpisodes
+              };
+            }
+            return item;
+          });
+          if (applied) {
+            Storage.saveAll(mergedLatest);
+          }
+        }
+      } catch (err) {
+        console.warn('Falha ao sincronizar dias de lançamento da lista pessoal:', err);
+      } finally {
+        this.personalAiringSyncState = 'done';
+        this._personalSyncPromise = null;
+        if (this.currentFilter !== 'recent_releases') {
+          this.refreshUI();
+        }
+      }
+    };
+
+    this._personalSyncPromise = runSync();
+    return this._personalSyncPromise;
   }
 
   bindHeaderActions() {
@@ -291,14 +374,17 @@ class App {
     const searchInput = document.getElementById('filterSearchInput');
     const viewSwitcher = document.querySelector('.view-switcher');
     const sortSelect = document.getElementById('sortSelect');
+    const personalAiringDaySelect = document.getElementById('personalAiringDaySelect');
 
     const syncControlsVisibility = (isBrowseMode) => {
       if (isBrowseMode) {
         if (viewSwitcher) viewSwitcher.style.display = 'none';
         if (sortSelect) sortSelect.style.display = 'none';
+        if (personalAiringDaySelect) personalAiringDaySelect.style.display = 'none';
       } else {
         if (viewSwitcher) viewSwitcher.style.display = 'flex';
         if (sortSelect) sortSelect.style.display = 'block';
+        if (personalAiringDaySelect) personalAiringDaySelect.style.display = 'block';
       }
     };
 
@@ -317,6 +403,10 @@ class App {
       if (searchInput && searchInput.value) {
         searchInput.value = '';
         this.searchQuery = '';
+      }
+      if (this.personalAiringDay !== 'all') {
+        this.personalAiringDay = 'all';
+        if (personalAiringDaySelect) personalAiringDaySelect.value = 'all';
       }
       activatePersonalFilter('all');
       if (filterTabsNav) {
@@ -382,6 +472,17 @@ class App {
         this.refreshUI();
       });
     }
+
+    const personalAiringDaySelect = document.getElementById('personalAiringDaySelect');
+    if (personalAiringDaySelect) {
+      personalAiringDaySelect.addEventListener('change', (e) => {
+        this.personalAiringDay = e.target.value || 'all';
+        if (this.personalAiringDay !== 'all' && this.personalAiringSyncState === 'idle') {
+          this.ensurePersonalAiringSynced();
+        }
+        this.refreshUI();
+      });
+    }
   }
 
   bindListInteractions() {
@@ -407,6 +508,31 @@ class App {
       const recentFilterBtn = target.closest('.recent-filter-btn');
       if (recentFilterBtn) {
         this.recentCategory = recentFilterBtn.getAttribute('data-category') || 'seasonal';
+        this.loadAndRenderRecent();
+        return;
+      }
+
+      // 1b. Weekday filter buttons inside Em Exibição Agora
+      const dayFilterBtn = target.closest('.day-filter-btn');
+      if (dayFilterBtn) {
+        this.recentAiringDay = dayFilterBtn.getAttribute('data-airing-day') || 'all';
+        this.loadAndRenderRecent();
+        return;
+      }
+
+      // 1c. Clear airing day filters from empty state buttons
+      const clearPersonalDayBtn = target.closest('[data-action="clear-airing-day-filter"]');
+      if (clearPersonalDayBtn) {
+        this.personalAiringDay = 'all';
+        const personalSelect = document.getElementById('personalAiringDaySelect');
+        if (personalSelect) personalSelect.value = 'all';
+        this.refreshUI();
+        return;
+      }
+
+      const clearRecentDayBtn = target.closest('[data-action="clear-recent-airing-day"]');
+      if (clearRecentDayBtn) {
+        this.recentAiringDay = 'all';
         this.loadAndRenderRecent();
         return;
       }
@@ -521,6 +647,7 @@ class App {
         const res = Storage.importFromJson(content);
         if (res.success) {
           this.refreshUI(res.message);
+          this.ensurePersonalAiringSynced(true);
         } else {
           alert(res.message);
         }
@@ -539,6 +666,16 @@ class App {
       list = list.filter(a => a.favorite);
     } else if (this.currentFilter !== 'all' && this.currentFilter !== 'recent_releases') {
       list = list.filter(a => a.status === this.currentFilter);
+    }
+
+    // Release Day Filter (personal list - only active ongoing animes)
+    if (this.personalAiringDay !== 'all') {
+      list = list.filter(a => {
+        if (!a.isOngoing) return false;
+        if (this.personalAiringDay === 'airing') return true;
+        const day = getEffectiveAiringDay(a);
+        return day !== null && String(day) === String(this.personalAiringDay);
+      });
     }
 
     // Search Query Filter
@@ -583,7 +720,8 @@ class App {
       Render.renderRecentReleases([], allAnimes, container, {
         category: this.recentCategory,
         year: this.recentYear,
-        season: this.recentSeason
+        season: this.recentSeason,
+        airingDay: this.recentAiringDay
       }, true);
 
       const data = await Api.getSeasonalReleases({
@@ -601,6 +739,13 @@ class App {
     const cached = this.recentAnimesCache[cacheKey] || [];
     let list = cached;
 
+    if (this.recentCategory === 'airing' && this.recentAiringDay !== 'all') {
+      list = list.filter(a => {
+        const day = getEffectiveAiringDay(a);
+        return day !== null && String(day) === String(this.recentAiringDay);
+      });
+    }
+
     if (this.searchQuery) {
       list = list.filter(a => {
         const t = (a.title || '').toLowerCase();
@@ -612,7 +757,8 @@ class App {
     Render.renderRecentReleases(list, allAnimes, container, {
       category: this.recentCategory,
       year: this.recentYear,
-      season: this.recentSeason
+      season: this.recentSeason,
+      airingDay: this.recentAiringDay
     }, false);
   }
 
@@ -622,14 +768,21 @@ class App {
     if (this.currentFilter === 'recent_releases') {
       this.loadAndRenderRecent();
     } else {
-      const filteredAnimes = this.filterAndSortAnimes(allAnimes);
       const container = document.getElementById('animesViewContainer');
-
       if (container) {
-        if (this.currentView === 'gallery') {
-          Render.renderGallery(filteredAnimes, container);
+        if (this.personalAiringDay !== 'all' && this.personalAiringSyncState === 'syncing') {
+          Render.renderPersonalAiringLoading(container);
         } else {
-          Render.renderTable(filteredAnimes, container);
+          const filteredAnimes = this.filterAndSortAnimes(allAnimes);
+          const emptyOptions = {
+            hasAiringFilter: this.personalAiringDay !== 'all',
+            hasStatusFilter: this.currentFilter !== 'all'
+          };
+          if (this.currentView === 'gallery') {
+            Render.renderGallery(filteredAnimes, container, emptyOptions);
+          } else {
+            Render.renderTable(filteredAnimes, container, emptyOptions);
+          }
         }
       }
     }
