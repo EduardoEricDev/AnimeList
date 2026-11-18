@@ -99,6 +99,68 @@ const SEASON_TRANSLATIONS = {
   fall: 'Outono'
 };
 
+const SEASON_APPROX_MONTH = {
+  Inverno: 1,
+  Primavera: 4,
+  Verão: 7,
+  Outono: 10
+};
+
+const MONTH_SHORT_NAMES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+
+const SOURCE_TRANSLATIONS = {
+  ORIGINAL: 'Original',
+  MANGA: 'Mangá',
+  LIGHT_NOVEL: 'Light Novel',
+  VISUAL_NOVEL: 'Visual Novel',
+  VIDEO_GAME: 'Jogo',
+  OTHER: 'Outro',
+  NOVEL: 'Novel',
+  DOUJINSHI: 'Doujinshi',
+  ANIME: 'Anime',
+  WEB_NOVEL: 'Web Novel',
+  LIVE_ACTION: 'Live Action',
+  GAME: 'Jogo',
+  COMIC: 'HQ / Comic',
+  MULTIMEDIA_PROJECT: 'Multimídia',
+  PICTURE_BOOK: 'Livro Ilustrado'
+};
+
+export function formatUpcomingDate(anime) {
+  const sd = anime?.startDate;
+  const year = sd?.year || anime?.year || null;
+  const month = sd?.month || null;
+  const day = sd?.day || null;
+
+  if (year && month && day) {
+    const dd = String(day).padStart(2, '0');
+    const mm = String(month).padStart(2, '0');
+    return { label: `${dd}/${mm}/${year}`, kind: 'exact' };
+  }
+  if (year && month) {
+    const mName = MONTH_SHORT_NAMES[month - 1] || String(month).padStart(2, '0');
+    const seasonSuffix = anime?.season ? ` • ${anime.season}` : '';
+    return { label: `${mName}/${year}${seasonSuffix}`, kind: 'dated' };
+  }
+  if (anime?.season && year) {
+    return { label: `${anime.season} ${year}`, kind: 'dated' };
+  }
+  if (year) {
+    return { label: `Previsto ${year}`, kind: 'dated' };
+  }
+  return { label: 'Confirmado (Sem data)', kind: 'announced' };
+}
+
+export function getUpcomingSortKey(anime) {
+  const sd = anime?.startDate;
+  const year = sd?.year || anime?.year || null;
+  if (!year) return 99999999;
+
+  const month = sd?.month || (anime?.season ? SEASON_APPROX_MONTH[anime.season] : null) || 12;
+  const day = sd?.day || (sd?.month ? 28 : 31);
+  return year * 10000 + month * 100 + day;
+}
+
 function getSeasonFromDate(dateStr) {
   if (!dateStr) return '';
   const date = new Date(dateStr);
@@ -152,11 +214,12 @@ const ANILIST_MEDIA_FIELDS = `
   episodes
   status
   nextAiringEpisode { episode airingAt }
+  source
   genres
   studios(isMain: true) { nodes { name } }
   season
   seasonYear
-  startDate { year }
+  startDate { year month day }
   averageScore
   popularity
   format
@@ -847,6 +910,8 @@ export const Api = {
       score: media.averageScore ? Math.round(media.averageScore / 10) : 0,
       season: translatedSeason,
       year: year,
+      startDate: media.startDate || null,
+      source: media.source ? (SOURCE_TRANSLATIONS[media.source] || media.source) : '',
       studio: studio,
       format: media.format || 'TV',
       totalEpisodes: totalEpisodes,
@@ -1082,5 +1147,84 @@ export const Api = {
     });
 
     return { animes: updatedAnimes, changed };
+  },
+
+  /**
+   * Fetches upcoming / announced animes (status: NOT_YET_RELEASED) paginated from AniList with Kitsu fallback
+   */
+  async getUpcomingReleases({ page = 1, perPage = 36 } = {}) {
+    const pageNum = Math.max(1, Number(page) || 1);
+    const limitNum = Math.min(50, Math.max(10, Number(perPage) || 36));
+    const cacheKey = `${pageNum}_${limitNum}`;
+
+    if (!this._upcomingPageCache) {
+      this._upcomingPageCache = new Map();
+    }
+
+    const cached = this._upcomingPageCache.get(cacheKey);
+    if (cached && (Date.now() - cached.fetchedAt) < AIRING_CACHE_TTL_MS) {
+      return cached.result;
+    }
+
+    try {
+      const data = await this.queryAniList(`
+        query ($page: Int, $perPage: Int) {
+          Page(page: $page, perPage: $perPage) {
+            pageInfo {
+              currentPage
+              hasNextPage
+            }
+            media(status: NOT_YET_RELEASED, type: ANIME, isAdult: false, format_not: MUSIC, sort: [POPULARITY_DESC]) {
+              ${ANILIST_MEDIA_FIELDS}
+            }
+          }
+        }
+      `, { page: pageNum, perPage: limitNum });
+
+      const pageObj = data?.Page;
+      const rawList = pageObj?.media || [];
+      const seenIds = new Set();
+      const items = [];
+      for (const m of rawList) {
+        if (m && !seenIds.has(m.id)) {
+          seenIds.add(m.id);
+          items.push(this.formatAniListData(m));
+        }
+      }
+      if (items.length > 0 || pageNum > 1) {
+        const result = {
+          items,
+          page: pageObj?.pageInfo?.currentPage || pageNum,
+          hasNextPage: Boolean(pageObj?.pageInfo?.hasNextPage)
+        };
+        this._upcomingPageCache.set(cacheKey, { result, fetchedAt: Date.now() });
+        return result;
+      }
+    } catch (err) {
+      console.warn('AniList upcoming falhou, tentando fallback Kitsu:', err);
+    }
+
+    try {
+      const kitsuLimit = Math.min(20, limitNum);
+      const offset = (pageNum - 1) * kitsuLimit;
+      const url = `${KITSU_BASE_URL}/anime?filter[status]=upcoming&sort=-userCount&include=${KITSU_INCLUDES}&page[limit]=${kitsuLimit}&page[offset]=${offset}`;
+      const res = await fetch(url, { headers: { 'Accept': 'application/vnd.api+json' } });
+      if (!res.ok) throw new Error(`Status ${res.status}`);
+      const json = await res.json();
+      const includedMap = buildIncludedMap(json.included);
+      const items = (json.data || []).map(item => this.formatKitsuData(item, null, null, includedMap));
+      const result = {
+        items,
+        page: pageNum,
+        hasNextPage: Boolean(json.links?.next)
+      };
+      if (items.length > 0) {
+        this._upcomingPageCache.set(cacheKey, { result, fetchedAt: Date.now() });
+      }
+      return result;
+    } catch (err) {
+      console.warn('Erro ao carregar upcoming no Kitsu:', err);
+      return { items: [], page: pageNum, hasNextPage: false };
+    }
   }
 };

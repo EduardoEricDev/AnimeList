@@ -50,6 +50,49 @@
   border-color: var(--tag-dropped-border);
 }
 
+/* Higher contrast status & score pills when overlaid on bright cover art */
+.anime-card-overlay .status-pill {
+  backdrop-filter: blur(6px);
+  font-weight: 600;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.anime-card-overlay .status-watching {
+  background: rgba(18, 42, 82, 0.88);
+  color: #8ac9ff;
+  border-color: rgba(108, 184, 246, 0.5);
+}
+
+.anime-card-overlay .status-completed {
+  background: rgba(15, 52, 38, 0.88);
+  color: #7ae0b8;
+  border-color: rgba(94, 203, 161, 0.5);
+}
+
+.anime-card-overlay .status-plan_to_watch {
+  background: rgba(45, 28, 82, 0.88);
+  color: #d3b8ff;
+  border-color: rgba(181, 141, 248, 0.52);
+}
+
+.anime-card-overlay .status-paused {
+  background: rgba(66, 44, 14, 0.88);
+  color: #ffd085;
+  border-color: rgba(251, 179, 91, 0.52);
+}
+
+.anime-card-overlay .status-dropped {
+  background: rgba(68, 22, 22, 0.88);
+  color: #ff9c9c;
+  border-color: rgba(240, 123, 123, 0.52);
+}
+
+.anime-card-overlay .score-pill {
+  background: rgba(24, 20, 8, 0.86);
+  backdrop-filter: blur(4px);
+  border-color: rgba(255, 215, 0, 0.42);
+}
+
 /* Score Pill */
 .score-pill {
   display: inline-flex;
@@ -213,7 +256,7 @@
 .anime-card-overlay {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(0,0,0,0.1) 0%, rgba(0,0,0,0.85) 100%);
+  background: linear-gradient(180deg, rgba(0,0,0,0.42) 0%, rgba(0,0,0,0.08) 32%, rgba(0,0,0,0.86) 100%);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -237,9 +280,9 @@
 }
 
 .favorite-star-btn {
-  background: rgba(0, 0, 0, 0.45);
+  background: rgba(18, 18, 18, 0.78);
   backdrop-filter: blur(4px);
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: 50%;
   width: 28px;
   height: 28px;
@@ -247,7 +290,7 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  color: #888888;
+  color: #cfcfcf;
   transition: all var(--transition-fast);
 }
 
@@ -462,6 +505,197 @@
   background: var(--bg-surface-hover);
   color: var(--text-primary);
   border-color: var(--border-medium);
+}
+
+/* ==========================================================================
+   Upcoming / Confirmed Future Animes Table
+   ========================================================================== */
+
+.upcoming-table tbody tr {
+  cursor: default;
+}
+
+.upcoming-date-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 0.22rem 0.55rem;
+  border-radius: var(--border-radius-pill);
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.upcoming-date-badge.kind-exact {
+  background: rgba(46, 182, 125, 0.16);
+  color: #5ecba1;
+  border-color: rgba(46, 182, 125, 0.35);
+}
+
+.upcoming-date-badge.kind-dated {
+  background: rgba(144, 97, 249, 0.16);
+  color: #b58df8;
+  border-color: rgba(144, 97, 249, 0.35);
+}
+
+.upcoming-date-badge.kind-announced {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+  border-color: var(--border-subtle);
+}
+
+.upcoming-genres-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.upcoming-actions-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.upcoming-link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: var(--border-radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: all var(--transition-fast);
+}
+
+.upcoming-link-pill:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+  border-color: var(--border-medium);
+}
+
+.upcoming-link-pill.trailer {
+  color: #f07b7b;
+  border-color: rgba(235, 87, 87, 0.28);
+  background: rgba(235, 87, 87, 0.08);
+}
+
+.upcoming-link-pill.trailer:hover {
+  background: rgba(235, 87, 87, 0.18);
+  color: #ff9c9c;
+}
+
+.upcoming-added-tag {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #4dab9a;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+
+/* Upcoming Gallery Card Styles */
+.upcoming-date-badge.overlay-pill {
+  backdrop-filter: blur(4px);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.upcoming-date-badge.overlay-pill.kind-exact {
+  background: rgba(16, 46, 34, 0.86);
+}
+
+.upcoming-date-badge.overlay-pill.kind-dated {
+  background: rgba(34, 24, 58, 0.86);
+}
+
+.upcoming-date-badge.overlay-pill.kind-announced {
+  background: rgba(18, 18, 18, 0.82);
+}
+
+.upcoming-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.upcoming-card-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.76rem;
+  min-width: 0;
+}
+
+.upcoming-meta-label {
+  color: var(--text-muted);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.upcoming-meta-value {
+  color: var(--text-secondary);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upcoming-card-footer {
+  margin-top: auto;
+  padding-top: 0.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.upcoming-card-links {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.load-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 0.5rem 0 0.75rem;
+}
+
+.btn-load-more {
+  min-width: 220px;
+  padding: 0.6rem 1.25rem;
+  font-weight: 600;
+  border-color: rgba(144, 97, 249, 0.4);
+  background: rgba(144, 97, 249, 0.1);
+  color: #cbb0ff;
+}
+
+.btn-load-more:hover:not(:disabled) {
+  background: rgba(144, 97, 249, 0.2);
+  border-color: rgba(144, 97, 249, 0.65);
+  color: #ffffff;
+}
+
+.btn-load-more:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.search-spinner.inline-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-width: 2px;
+  position: static;
+  transform: none;
 }
 
 @media (max-width: 640px) {

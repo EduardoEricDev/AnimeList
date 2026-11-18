@@ -5,7 +5,7 @@
 import { Storage } from './storage.js';
 import { Render } from './render.js';
 import { Modal } from './modal.js';
-import { Api, getEffectiveAiringDay } from './api.js';
+import { Api, getEffectiveAiringDay, formatUpcomingDate, getUpcomingSortKey } from './api.js';
 import { Auth } from './auth.js';
 import { Sync } from './sync.js';
 
@@ -26,6 +26,13 @@ class App {
     this.recentAiringDay = 'all';     // 'all' | '0'..'6'
     this.recentAnimesCache = {};
     this.isLoadingRecent = false;
+    this.upcomingFilter = 'all';     // 'all' | 'dated' | 'announced'
+    this.upcomingFormat = 'all';     // 'all' | 'TV' | 'MOVIE' | 'OTHER'
+    this.upcomingSort = 'popularity'; // 'popularity' | 'date'
+    this.upcomingAnimesCache = [];
+    this.upcomingPage = 0;
+    this.upcomingHasNextPage = false;
+    this.isLoadingMoreUpcoming = false;
     this.authMode = 'login';          // 'login' | 'register'
   }
 
@@ -96,7 +103,7 @@ class App {
     }
 
     this.personalAiringSyncState = 'syncing';
-    if (this.personalAiringDay !== 'all' && this.currentFilter !== 'recent_releases') {
+    if (this.personalAiringDay !== 'all' && this.currentFilter !== 'recent_releases' && this.currentFilter !== 'upcoming_releases') {
       this.refreshUI();
     }
 
@@ -137,7 +144,7 @@ class App {
       } finally {
         this.personalAiringSyncState = 'done';
         this._personalSyncPromise = null;
-        if (this.currentFilter !== 'recent_releases') {
+        if (this.currentFilter !== 'recent_releases' && this.currentFilter !== 'upcoming_releases') {
           this.refreshUI();
         }
       }
@@ -370,32 +377,28 @@ class App {
     const tabs = document.querySelectorAll('.tab-btn');
     const filterTabsNav = document.querySelector('.filter-tabs');
     const btnBrowseAnimes = document.getElementById('btnBrowseAnimes');
+    const btnUpcomingAnimes = document.getElementById('btnUpcomingAnimes');
     const btnHomeBrand = document.getElementById('btnHomeBrand');
     const searchInput = document.getElementById('filterSearchInput');
     const viewSwitcher = document.querySelector('.view-switcher');
     const sortSelect = document.getElementById('sortSelect');
     const personalAiringDaySelect = document.getElementById('personalAiringDaySelect');
 
-    const syncControlsVisibility = (isBrowseMode) => {
-      if (isBrowseMode) {
-        if (viewSwitcher) viewSwitcher.style.display = 'none';
-        if (sortSelect) sortSelect.style.display = 'none';
-        if (personalAiringDaySelect) personalAiringDaySelect.style.display = 'none';
-      } else {
-        if (viewSwitcher) viewSwitcher.style.display = 'flex';
-        if (sortSelect) sortSelect.style.display = 'block';
-        if (personalAiringDaySelect) personalAiringDaySelect.style.display = 'block';
-      }
+    const syncControlsVisibility = ({ showViewSwitcher = true, showPersonalControls = true } = {}) => {
+      if (viewSwitcher) viewSwitcher.style.display = showViewSwitcher ? 'flex' : 'none';
+      if (sortSelect) sortSelect.style.display = showPersonalControls ? 'block' : 'none';
+      if (personalAiringDaySelect) personalAiringDaySelect.style.display = showPersonalControls ? 'block' : 'none';
     };
 
     const activatePersonalFilter = (filterKey) => {
       this.currentFilter = filterKey;
       this.lastPersonalFilter = filterKey;
       btnBrowseAnimes?.classList.remove('active');
+      btnUpcomingAnimes?.classList.remove('active');
       tabs.forEach(t => {
         t.classList.toggle('active', (t.getAttribute('data-filter') || 'all') === filterKey);
       });
-      syncControlsVisibility(false);
+      syncControlsVisibility({ showViewSwitcher: true, showPersonalControls: true });
       this.refreshUI();
     };
 
@@ -428,11 +431,31 @@ class App {
         return;
       }
 
-      this.lastPersonalFilter = this.currentFilter !== 'recent_releases' ? this.currentFilter : 'all';
+      if (this.currentFilter !== 'recent_releases' && this.currentFilter !== 'upcoming_releases') {
+        this.lastPersonalFilter = this.currentFilter || 'all';
+      }
       this.currentFilter = 'recent_releases';
       tabs.forEach(t => t.classList.remove('active'));
+      btnUpcomingAnimes?.classList.remove('active');
       btnBrowseAnimes.classList.add('active');
-      syncControlsVisibility(true);
+      syncControlsVisibility({ showViewSwitcher: false, showPersonalControls: false });
+      this.refreshUI();
+    });
+
+    btnUpcomingAnimes?.addEventListener('click', () => {
+      if (this.currentFilter === 'upcoming_releases') {
+        activatePersonalFilter(this.lastPersonalFilter || 'all');
+        return;
+      }
+
+      if (this.currentFilter !== 'recent_releases' && this.currentFilter !== 'upcoming_releases') {
+        this.lastPersonalFilter = this.currentFilter || 'all';
+      }
+      this.currentFilter = 'upcoming_releases';
+      tabs.forEach(t => t.classList.remove('active'));
+      btnBrowseAnimes?.classList.remove('active');
+      btnUpcomingAnimes.classList.add('active');
+      syncControlsVisibility({ showViewSwitcher: true, showPersonalControls: false });
       this.refreshUI();
     });
   }
@@ -489,7 +512,7 @@ class App {
     const listContainer = document.getElementById('animesViewContainer');
     if (!listContainer) return;
 
-    // Handle select dropdowns inside Recent Releases (Ano e Temporada)
+    // Handle select dropdowns inside Recent Releases (Ano e Temporada) and Upcoming (Formato e Ordenar)
     listContainer.addEventListener('change', (e) => {
       const target = e.target;
       if (target.id === 'recentYearSelect') {
@@ -498,6 +521,12 @@ class App {
       } else if (target.id === 'recentSeasonSelect') {
         this.recentSeason = target.value || 'all';
         this.loadAndRenderRecent();
+      } else if (target.id === 'upcomingFormatSelect') {
+        this.upcomingFormat = target.value || 'all';
+        this.loadAndRenderUpcoming();
+      } else if (target.id === 'upcomingSortSelect') {
+        this.upcomingSort = target.value || 'popularity';
+        this.loadAndRenderUpcoming();
       }
     });
 
@@ -534,6 +563,57 @@ class App {
       if (clearRecentDayBtn) {
         this.recentAiringDay = 'all';
         this.loadAndRenderRecent();
+        return;
+      }
+
+      // 1d. Upcoming filters & actions
+      const upcomingFilterBtn = target.closest('.upcoming-filter-btn');
+      if (upcomingFilterBtn) {
+        this.upcomingFilter = upcomingFilterBtn.getAttribute('data-upcoming-filter') || 'all';
+        this.loadAndRenderUpcoming();
+        return;
+      }
+
+      const resetUpcomingBtn = target.closest('[data-action="reset-upcoming-filters"]');
+      if (resetUpcomingBtn) {
+        this.upcomingFilter = 'all';
+        this.upcomingFormat = 'all';
+        this.loadAndRenderUpcoming();
+        return;
+      }
+
+      const loadMoreUpcomingBtn = target.closest('[data-action="load-more-upcoming"]');
+      if (loadMoreUpcomingBtn) {
+        this.loadMoreUpcoming();
+        return;
+      }
+
+      const addUpcomingBtn = target.closest('[data-action="add-upcoming"]');
+      if (addUpcomingBtn) {
+        e.stopPropagation();
+        const animeId = addUpcomingBtn.getAttribute('data-id');
+        const animeData = (this.upcomingAnimesCache || []).find(a => a.id === animeId);
+        if (animeData) {
+          Modal.openAddPreviewModal(animeData);
+        }
+        return;
+      }
+
+      // 1e. Click on Upcoming gallery card (outside links) -> preview or open detail if in list
+      const upcomingCard = target.closest('.upcoming-anime-card');
+      if (upcomingCard && this.currentFilter === 'upcoming_releases') {
+        if (target.closest('a')) return;
+        const animeId = upcomingCard.getAttribute('data-id');
+        const allAnimes = Storage.getAll();
+        const localMatch = allAnimes.find(a => a.id === animeId);
+        if (localMatch) {
+          Modal.openDetailModal(localMatch.id);
+        } else {
+          const animeData = (this.upcomingAnimesCache || []).find(a => a.id === animeId);
+          if (animeData) {
+            Modal.openAddPreviewModal(animeData);
+          }
+        }
         return;
       }
 
@@ -612,8 +692,11 @@ class App {
         return;
       }
 
-      // 7. Open Anime Detail Drawer
-      const animeCard = target.closest('.anime-card, .anime-table tbody tr');
+      // 7. Open Anime Detail Drawer (Personal list only)
+      if (this.currentFilter === 'recent_releases' || this.currentFilter === 'upcoming_releases') {
+        return;
+      }
+      const animeCard = target.closest('.anime-card, .anime-table:not(.upcoming-table) tbody tr');
       if (animeCard) {
         const animeId = animeCard.getAttribute('data-id');
         if (animeId) {
@@ -664,7 +747,7 @@ class App {
     // Status / Category Filter
     if (this.currentFilter === 'favorites') {
       list = list.filter(a => a.favorite);
-    } else if (this.currentFilter !== 'all' && this.currentFilter !== 'recent_releases') {
+    } else if (this.currentFilter !== 'all' && this.currentFilter !== 'recent_releases' && this.currentFilter !== 'upcoming_releases') {
       list = list.filter(a => a.status === this.currentFilter);
     }
 
@@ -762,11 +845,106 @@ class App {
     }, false);
   }
 
+  async loadAndRenderUpcoming() {
+    const container = document.getElementById('animesViewContainer');
+    const allAnimes = Storage.getAll();
+    if (!container) return;
+
+    if (this.upcomingPage === 0 && this.upcomingAnimesCache.length === 0) {
+      Render.renderUpcomingReleases([], allAnimes, container, {
+        filter: this.upcomingFilter,
+        format: this.upcomingFormat,
+        sort: this.upcomingSort,
+        viewMode: this.currentView,
+        hasNextPage: false,
+        isLoadingMore: false
+      }, true);
+
+      const res = await Api.getUpcomingReleases({ page: 1, perPage: 36 });
+      this.upcomingAnimesCache = res.items || [];
+      this.upcomingPage = res.page || 1;
+      this.upcomingHasNextPage = Boolean(res.hasNextPage);
+    }
+
+    let list = [...this.upcomingAnimesCache];
+
+    if (this.upcomingFilter === 'dated') {
+      list = list.filter(a => formatUpcomingDate(a).kind !== 'announced');
+    } else if (this.upcomingFilter === 'announced') {
+      list = list.filter(a => formatUpcomingDate(a).kind === 'announced');
+    }
+
+    if (this.upcomingFormat === 'TV') {
+      list = list.filter(a => a.format === 'TV' || a.format === 'TV_SHORT');
+    } else if (this.upcomingFormat === 'MOVIE') {
+      list = list.filter(a => a.format === 'MOVIE');
+    } else if (this.upcomingFormat === 'OTHER') {
+      list = list.filter(a => a.format !== 'TV' && a.format !== 'TV_SHORT' && a.format !== 'MOVIE');
+    }
+
+    if (this.searchQuery) {
+      list = list.filter(a => {
+        const t = (a.title || '').toLowerCase();
+        const ot = (a.originalTitle || '').toLowerCase();
+        const st = (a.studio || '').toLowerCase();
+        const g = (a.genres || []).join(' ').toLowerCase();
+        return t.includes(this.searchQuery) || ot.includes(this.searchQuery) || st.includes(this.searchQuery) || g.includes(this.searchQuery);
+      });
+    }
+
+    if (this.upcomingSort === 'date') {
+      list.sort((a, b) => {
+        const diff = getUpcomingSortKey(a) - getUpcomingSortKey(b);
+        return diff !== 0 ? diff : (b.userCount || 0) - (a.userCount || 0);
+      });
+    } else {
+      list.sort((a, b) => (b.userCount || 0) - (a.userCount || 0));
+    }
+
+    Render.renderUpcomingReleases(list, allAnimes, container, {
+      filter: this.upcomingFilter,
+      format: this.upcomingFormat,
+      sort: this.upcomingSort,
+      viewMode: this.currentView,
+      hasNextPage: this.upcomingHasNextPage,
+      isLoadingMore: this.isLoadingMoreUpcoming
+    }, false);
+  }
+
+  async loadMoreUpcoming() {
+    if (this.isLoadingMoreUpcoming || !this.upcomingHasNextPage) return;
+    this.isLoadingMoreUpcoming = true;
+    await this.loadAndRenderUpcoming();
+
+    try {
+      const nextPage = (this.upcomingPage || 1) + 1;
+      const res = await Api.getUpcomingReleases({ page: nextPage, perPage: 36 });
+      const existingIds = new Set(this.upcomingAnimesCache.map(a => a.id));
+      for (const item of (res.items || [])) {
+        if (item && !existingIds.has(item.id)) {
+          existingIds.add(item.id);
+          this.upcomingAnimesCache.push(item);
+        }
+      }
+      this.upcomingPage = res.page || nextPage;
+      this.upcomingHasNextPage = Boolean(res.hasNextPage);
+    } catch (err) {
+      console.warn('Erro ao carregar mais animes futuros:', err);
+    } finally {
+      this.isLoadingMoreUpcoming = false;
+      if (this.currentFilter === 'upcoming_releases') {
+        this.loadAndRenderUpcoming();
+      }
+    }
+  }
+
   refreshUI(toastMessage) {
     const allAnimes = Storage.getAll();
 
     if (this.currentFilter === 'recent_releases') {
       this.loadAndRenderRecent();
+    } else if (this.currentFilter === 'upcoming_releases') {
+      this.loadAndRenderUpcoming();
     } else {
       const container = document.getElementById('animesViewContainer');
       if (container) {

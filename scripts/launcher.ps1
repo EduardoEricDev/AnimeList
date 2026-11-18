@@ -83,9 +83,37 @@ if (-not $browserExe) {
     }
 }
 
-# 4. Abrir em modo aplicativo dedicado (App Mode)
+# 4. Abrir em modo aplicativo dedicado (App Mode) já maximizado
 if ($browserExe) {
-    Start-Process -FilePath $browserExe -ArgumentList "--app=$targetUrl", "--window-size=1200,800"
+    Start-Process -FilePath $browserExe -ArgumentList "--app=$targetUrl", "--start-maximized" -WindowStyle Maximized
+
+    # Garante maximização mesmo se o navegador já estava aberto e ignorou --start-maximized
+    try {
+        Add-Type -TypeDefinition @"
+        using System;
+        using System.Runtime.InteropServices;
+        public class AnimeListWindowHelper {
+            [DllImport("user32.dll")]
+            public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+            [DllImport("user32.dll")]
+            public static extern bool IsZoomed(IntPtr hWnd);
+        }
+"@ -ErrorAction SilentlyContinue
+
+        $procName = [System.IO.Path]::GetFileNameWithoutExtension($browserExe)
+        for ($i = 0; $i -lt 15; $i++) {
+            Start-Sleep -Milliseconds 150
+            $appWin = Get-Process -Name $procName -ErrorAction SilentlyContinue |
+                Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.MainWindowTitle -like "*Aleg Animes*" } |
+                Select-Object -First 1
+            if ($appWin) {
+                if (-not [AnimeListWindowHelper]::IsZoomed($appWin.MainWindowHandle)) {
+                    [void][AnimeListWindowHelper]::ShowWindow($appWin.MainWindowHandle, 3)
+                }
+                break
+            }
+        }
+    } catch {}
 } else {
     # Fallback para o navegador padrão do sistema
     Start-Process $targetUrl

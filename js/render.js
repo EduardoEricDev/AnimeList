@@ -8,7 +8,8 @@ import {
   WEEKDAY_SHORT_NAMES,
   WEEKDAY_ORDER,
   getEffectiveAiringDay,
-  formatAiringTime
+  formatAiringTime,
+  formatUpcomingDate
 } from './api.js';
 
 const STATUS_LABELS = {
@@ -522,6 +523,342 @@ export const Render = {
         </div>
       </div>
     `;
+  },
+
+  /**
+   * Renders the informative Upcoming / Confirmed Future Animes view (Gallery or Table)
+   */
+  renderUpcomingReleases(upcomingAnimes, localAnimes, container, { filter = 'all', format = 'all', sort = 'popularity', viewMode = 'gallery', hasNextPage = false, isLoadingMore = false } = {}, isLoading = false) {
+    const headerHtml = `
+      <div class="recent-releases-header">
+        <div class="recent-controls-left">
+          <div class="recent-sub-filters">
+            <button type="button" class="upcoming-filter-btn ${filter === 'all' ? 'active' : ''}" data-upcoming-filter="all" title="Todos os animes futuros confirmados">
+              📢 Todos Confirmados
+            </button>
+            <button type="button" class="upcoming-filter-btn ${filter === 'dated' ? 'active' : ''}" data-upcoming-filter="dated" title="Apenas animes com data, mês, temporada ou ano previsto">
+              📅 Com Data / Previsão
+            </button>
+            <button type="button" class="upcoming-filter-btn ${filter === 'announced' ? 'active' : ''}" data-upcoming-filter="announced" title="Confirmados oficialmente, mas ainda sem data definida">
+              ⏳ Sem Data Definida
+            </button>
+          </div>
+
+          <div class="recent-selectors-group">
+            <div class="recent-select-wrap">
+              <span class="recent-select-label">Formato:</span>
+              <select id="upcomingFormatSelect" class="select-input">
+                <option value="all" ${format === 'all' ? 'selected' : ''}>Todos</option>
+                <option value="TV" ${format === 'TV' ? 'selected' : ''}>TV (Série)</option>
+                <option value="MOVIE" ${format === 'MOVIE' ? 'selected' : ''}>Filme</option>
+                <option value="OTHER" ${format === 'OTHER' ? 'selected' : ''}>ONA / OVA / Especial</option>
+              </select>
+            </div>
+
+            <div class="recent-select-wrap">
+              <span class="recent-select-label">Ordenar:</span>
+              <select id="upcomingSortSelect" class="select-input">
+                <option value="popularity" ${sort === 'popularity' ? 'selected' : ''}>Mais Aguardados</option>
+                <option value="date" ${sort === 'date' ? 'selected' : ''}>Data Mais Próxima</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="recent-info-badge">
+          ${isLoading ? 'Carregando...' : `${upcomingAnimes.length} animes futuros`}
+        </div>
+      </div>
+    `;
+
+    let contentHtml = '';
+    if (isLoading) {
+      contentHtml = `
+        <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 4.5rem 1rem; gap: 1rem; color: var(--text-secondary);">
+          <div class="search-spinner" style="display: block; width: 34px; height: 34px; border-width: 3px; position: static; transform: none;"></div>
+          <p style="font-size: 0.95rem; font-weight: 500;">Buscando anúncios e previsões futuras na API...</p>
+        </div>
+      `;
+    } else if (!upcomingAnimes || upcomingAnimes.length === 0) {
+      contentHtml = `
+        <div class="empty-state">
+          <div class="empty-icon">🗓️</div>
+          <h3 class="empty-title">Nenhum anime futuro encontrado</h3>
+          <p class="empty-desc">Tente alterar o filtro de data, formato ou limpar a barra de busca.</p>
+          <button type="button" class="btn btn-primary" data-action="reset-upcoming-filters">
+            Ver Todos Confirmados
+          </button>
+        </div>
+      `;
+    } else if (viewMode === 'table') {
+      contentHtml = `
+        <div class="anime-table-container">
+          <table class="anime-table upcoming-table">
+            <thead>
+              <tr>
+                <th>Anime / Título</th>
+                <th style="width: 175px;">Previsão / Data</th>
+                <th style="width: 155px;">Formato / Origem</th>
+                <th style="width: 145px;">Estúdio</th>
+                <th style="width: 105px;">Episódios</th>
+                <th>Gêneros</th>
+                <th style="width: 165px; text-align: right;">Links / Lista</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${upcomingAnimes.map(anime => this.createUpcomingRowHTML(anime, localAnimes)).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } else {
+      contentHtml = `
+        <div class="anime-gallery-grid">
+          ${upcomingAnimes.map(anime => this.createUpcomingCardHTML(anime, localAnimes)).join('')}
+        </div>
+      `;
+    }
+
+    container.innerHTML = `
+      <div class="recent-releases-wrapper">
+        ${headerHtml}
+        ${contentHtml}
+        ${!isLoading && hasNextPage ? `
+          <div class="load-more-wrap">
+            <button
+              type="button"
+              class="btn btn-load-more"
+              data-action="load-more-upcoming"
+              ${isLoadingMore ? 'disabled' : ''}
+            >
+              ${isLoadingMore ? '<span class="search-spinner inline-spinner"></span> Carregando mais...' : 'Carregar mais animes futuros'}
+            </button>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  },
+
+  /**
+   * Creates a gallery card for an upcoming anime with informative metadata below the cover
+   */
+  createUpcomingCardHTML(anime, localAnimes) {
+    const localMatch = localAnimes.find(l =>
+      l.id === anime.id ||
+      (l.title && anime.title && l.title.toLowerCase() === anime.title.toLowerCase()) ||
+      (l.originalTitle && anime.originalTitle && l.originalTitle.toLowerCase() === anime.originalTitle.toLowerCase())
+    );
+    const isAdded = Boolean(localMatch);
+    const dateInfo = formatUpcomingDate(anime);
+    const studioText = anime.studio && anime.studio !== 'Desconhecido'
+      ? this.escapeHTML(anime.studio)
+      : 'A confirmar';
+
+    const formatLabel = anime.format === 'MOVIE' ? 'Filme' : (anime.format || 'TV');
+    const sourceLabel = anime.source ? ` • ${this.escapeHTML(anime.source)}` : '';
+    const epsLabel = anime.totalEpisodes > 0
+      ? `${anime.totalEpisodes} ${anime.totalEpisodes === 1 ? 'ep' : 'eps'}`
+      : 'Eps a confirmar';
+
+    const genresHTML = anime.genres && anime.genres.length > 0
+      ? anime.genres.slice(0, 3).map(g => `<span class="genre-tag">${this.escapeHTML(g)}</span>`).join('')
+      : '';
+
+    const trailerLink = (anime.links || []).find(l => l.title === 'Trailer Oficial');
+    const infoLink = (anime.links || []).find(l => l.title === 'AniList Info' || l.title === 'Kitsu Info');
+
+    return `
+      <div class="anime-card upcoming-anime-card" data-id="${this.escapeHTML(isAdded ? localMatch.id : anime.id)}">
+        <div class="anime-card-cover-wrap">
+          <img
+            src="${this.sanitizeUrl(anime.coverImage) || 'https://via.placeholder.com/300x450?text=Sem+Capa'}"
+            alt="${this.escapeHTML(anime.title)}"
+            class="anime-card-cover"
+            loading="lazy"
+            onerror="this.src='https://images.unsplash.com/photo-1578632767115-351597cf2477?w=400&q=80'"
+          />
+          <div class="anime-card-overlay">
+            <div class="anime-card-overlay-top">
+              <span class="upcoming-date-badge kind-${dateInfo.kind} overlay-pill">
+                ${dateInfo.kind === 'exact' ? '📅' : (dateInfo.kind === 'dated' ? '🗓️' : '📢')} ${this.escapeHTML(dateInfo.label)}
+              </span>
+            </div>
+            <div class="anime-card-overlay-bottom">
+              <span class="recent-format-badge">
+                ${this.escapeHTML(formatLabel)}${sourceLabel} • ${epsLabel}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="anime-card-content">
+          <h3 class="anime-card-title" title="${this.escapeHTML(anime.title)}">${this.escapeHTML(anime.title)}</h3>
+
+          <div class="upcoming-card-meta">
+            <div class="upcoming-card-meta-row">
+              <span class="upcoming-meta-label">Estúdio:</span>
+              <span class="upcoming-meta-value" title="${studioText}">${studioText}</span>
+            </div>
+            ${genresHTML ? `<div class="upcoming-genres-wrap">${genresHTML}</div>` : ''}
+          </div>
+
+          <div class="upcoming-card-footer">
+            ${(trailerLink || infoLink) ? `
+              <div class="upcoming-card-links">
+                ${trailerLink ? `
+                  <a
+                    href="${this.sanitizeUrl(trailerLink.url)}"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="upcoming-link-pill trailer"
+                    title="Assistir Trailer Oficial"
+                  >▶ Trailer</a>
+                ` : ''}
+                ${infoLink ? `
+                  <a
+                    href="${this.sanitizeUrl(infoLink.url)}"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="upcoming-link-pill"
+                    title="Ver página oficial de informações"
+                  >Info ↗</a>
+                ` : ''}
+              </div>
+            ` : ''}
+
+            ${isAdded ? `
+              <div style="display: flex; align-items: center; justify-content: space-between;">
+                ${this.renderStatusPill(localMatch.status)}
+                <span style="font-size: 0.74rem; color: #4dab9a; font-weight: 600;">✓ Na Lista</span>
+              </div>
+            ` : `
+              <button
+                type="button"
+                class="btn btn-primary"
+                data-action="add-upcoming"
+                data-id="${this.escapeHTML(anime.id)}"
+                style="width: 100%; font-size: 0.8rem; padding: 0.4rem 0.6rem;"
+              >
+                + Adicionar à Lista
+              </button>
+            `}
+          </div>
+        </div>
+      </div>
+    `;
+  },
+
+  /**
+   * Creates an informative row for an upcoming / announced anime
+   */
+  createUpcomingRowHTML(anime, localAnimes) {
+    const localMatch = localAnimes.find(l =>
+      l.id === anime.id ||
+      (l.title && anime.title && l.title.toLowerCase() === anime.title.toLowerCase()) ||
+      (l.originalTitle && anime.originalTitle && l.originalTitle.toLowerCase() === anime.originalTitle.toLowerCase())
+    );
+    const isAdded = Boolean(localMatch);
+    const dateInfo = formatUpcomingDate(anime);
+    const studioText = anime.studio && anime.studio !== 'Desconhecido'
+      ? this.escapeHTML(anime.studio)
+      : '<span style="color: var(--text-muted);">A confirmar</span>';
+
+    const formatLabel = anime.format === 'MOVIE' ? 'Filme' : (anime.format || 'TV');
+    const sourceLabel = anime.source ? ` • ${this.escapeHTML(anime.source)}` : '';
+    const epsText = anime.totalEpisodes > 0
+      ? `${anime.totalEpisodes} ${anime.totalEpisodes === 1 ? 'ep' : 'eps'}`
+      : '<span style="color: var(--text-muted);">A confirmar</span>';
+
+    const genresHTML = anime.genres && anime.genres.length > 0
+      ? anime.genres.slice(0, 3).map(g => `<span class="genre-tag">${this.escapeHTML(g)}</span>`).join(' ')
+      : '<span style="color: var(--text-muted); font-size: 0.75rem;">—</span>';
+
+    const trailerLink = (anime.links || []).find(l => l.title === 'Trailer Oficial');
+    const infoLink = (anime.links || []).find(l => l.title === 'AniList Info' || l.title === 'Kitsu Info');
+
+    return `
+      <tr class="upcoming-row" data-id="${this.escapeHTML(anime.id)}">
+        <td>
+          <div class="table-anime-col">
+            <img
+              src="${this.sanitizeUrl(anime.coverImage) || 'https://via.placeholder.com/38x52?text=Capa'}"
+              alt="${this.escapeHTML(anime.title)}"
+              class="table-thumb"
+              loading="lazy"
+            />
+            <div class="table-anime-info">
+              <span class="table-anime-title">${this.escapeHTML(anime.title)}</span>
+              ${anime.originalTitle ? `<span class="table-anime-subtitle">${this.escapeHTML(anime.originalTitle)}</span>` : ''}
+            </div>
+          </div>
+        </td>
+        <td>
+          <span class="upcoming-date-badge kind-${dateInfo.kind}">
+            ${dateInfo.kind === 'exact' ? '📅' : (dateInfo.kind === 'dated' ? '🗓️' : '📢')} ${this.escapeHTML(dateInfo.label)}
+          </span>
+        </td>
+        <td>
+          <span style="font-size: 0.82rem; color: var(--text-secondary); font-weight: 500;">
+            ${this.escapeHTML(formatLabel)}${sourceLabel}
+          </span>
+        </td>
+        <td>
+          <span style="font-size: 0.82rem; color: var(--text-primary);">
+            ${studioText}
+          </span>
+        </td>
+        <td>
+          <span style="font-size: 0.82rem; color: var(--text-secondary);">
+            ${epsText}
+          </span>
+        </td>
+        <td>
+          <div class="upcoming-genres-wrap">${genresHTML}</div>
+        </td>
+        <td style="text-align: right;">
+          <div class="upcoming-actions-cell">
+            ${trailerLink ? `
+              <a
+                href="${this.sanitizeUrl(trailerLink.url)}"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="upcoming-link-pill trailer"
+                title="Assistir Trailer Oficial"
+              >▶ Trailer</a>
+            ` : ''}
+            ${infoLink ? `
+              <a
+                href="${this.sanitizeUrl(infoLink.url)}"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="upcoming-link-pill"
+                title="Ver página oficial de informações"
+              >Info ↗</a>
+            ` : ''}
+            ${isAdded ? `
+              <span class="upcoming-added-tag" title="Já está na sua lista">✓ Na Lista</span>
+            ` : `
+              <button
+                type="button"
+                class="quick-ep-btn"
+                data-action="add-upcoming"
+                data-id="${this.escapeHTML(anime.id)}"
+                title="Adicionar à sua lista (Planejo Ver)"
+              >+ Lista</button>
+            `}
+          </div>
+        </td>
+      </tr>
+    `;
+  },
+
+  sanitizeUrl(url) {
+    if (!url || typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    if (/^(https?:\/\/|\/|\.\/)/i.test(trimmed)) {
+      return encodeURI(trimmed);
+    }
+    return '';
   },
 
   escapeHTML(str) {
