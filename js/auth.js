@@ -12,6 +12,11 @@ const STORAGE_KEYS = {
 // URL da API Cloudflare Workers em produção
 const CLOUD_API_URL = 'https://animelist-api.edudev2022.workers.dev';
 
+// Opcional: cole aqui o Client ID do Google (ou configure GOOGLE_CLIENT_ID no backend/wrangler.toml)
+const GOOGLE_CLIENT_ID = '';
+
+let cachedGoogleClientId = null;
+
 export const Auth = {
   /**
    * Obtém a URL base da API
@@ -109,6 +114,54 @@ export const Auth = {
 
     if (!response.ok) {
       throw new Error(data.error || 'Falha ao criar conta.');
+    }
+
+    this.setSession(data.token, data.user);
+    return data;
+  },
+
+  /**
+   * Obtém o Client ID do Google (constante local ou /api/auth/config no Worker)
+   */
+  async getGoogleClientId() {
+    if (GOOGLE_CLIENT_ID && GOOGLE_CLIENT_ID.trim()) {
+      return GOOGLE_CLIENT_ID.trim();
+    }
+    if (cachedGoogleClientId !== null) {
+      return cachedGoogleClientId;
+    }
+
+    try {
+      const baseUrl = this.getApiUrl();
+      const response = await fetch(`${baseUrl}/api/auth/config`);
+      if (response.ok) {
+        const data = await response.json().catch(() => ({}));
+        cachedGoogleClientId = (data.googleClientId || '').trim();
+        return cachedGoogleClientId;
+      }
+    } catch (err) {
+      console.warn('Não foi possível obter configuração do Google Auth:', err);
+    }
+
+    cachedGoogleClientId = '';
+    return '';
+  },
+
+  /**
+   * Autentica na API usando o ID Token (credential) retornado pelo Google
+   */
+  async loginWithGoogle(credential) {
+    const baseUrl = this.getApiUrl();
+    const response = await fetch(`${baseUrl}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential })
+    });
+
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      throw new Error(data.error || 'Falha ao autenticar com o Google.');
     }
 
     this.setSession(data.token, data.user);

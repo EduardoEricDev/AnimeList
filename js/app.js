@@ -5,7 +5,7 @@
 import { Storage } from './storage.js';
 import { Render } from './render.js';
 import { Modal } from './modal.js';
-import { Api, getEffectiveAiringDay, formatUpcomingDate, getUpcomingSortKey } from './api.js';
+import { Api, getEffectiveAiringDay, formatUpcomingDate, getUpcomingSortKey, matchesAnimeQuery } from './api.js';
 import { Auth } from './auth.js';
 import { Sync } from './sync.js';
 
@@ -15,6 +15,15 @@ class App {
     this.lastPersonalFilter = 'all';
     this.currentView = 'gallery';
     this.searchQuery = '';
+    this.searchScope = 'global';    // 'global' | 'tab'
+    this.globalSearchCache = new Map();
+    this.upcomingSearchCache = new Map();
+    this.searchDebounceTimer = null;
+    this.activeSearchToken = 0;
+    this.isSearchingGlobal = false;
+    this.isLoadingMoreSearch = false;
+    this.globalSearchState = { query: '', items: [], page: 1, hasNextPage: false };
+    this.upcomingSearchState = { query: '', items: [], page: 1, hasNextPage: false };
     this.sortBy = 'updated';
     this.personalAiringDay = 'all'; // 'all' | 'airing' | '0'..'6'
     this.personalAiringSyncState = 'idle'; // 'idle' | 'syncing' | 'done'
@@ -34,6 +43,7 @@ class App {
     this.upcomingHasNextPage = false;
     this.isLoadingMoreUpcoming = false;
     this.authMode = 'login';          // 'login' | 'register'
+    this.googleInitialized = false;
   }
 
   init() {
@@ -201,11 +211,14 @@ class App {
     if (Auth.isLoggedIn()) {
       const user = Auth.getUser() || {};
       const displayName = user.name || (user.email ? user.email.split('@')[0] : 'Usuário');
+      const avatarHtml = user.avatarUrl
+        ? `<img class="user-avatar-img" src="${Render.escapeHTML(user.avatarUrl)}" alt="" referrerpolicy="no-referrer" />`
+        : '<span class="user-cloud-status"></span>';
 
       container.innerHTML = `
         <div class="user-profile-menu">
           <button class="btn btn-user" id="btnUserMenu" title="Menu da Conta na Nuvem">
-            <span class="user-cloud-status"></span>
+            ${avatarHtml}
             <span>${Render.escapeHTML(displayName)}</span>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>
@@ -242,6 +255,92 @@ class App {
     const submitText = document.getElementById('btnSubmitAuthText');
     const spinner = document.getElementById('authSpinner');
     const alertBox = document.getElementById('authAlert');
+    const googleBtnContainer = document.getElementById('googleSignInBtn');
+    const googleStatusBox = document.getElementById('googleAuthStatus');
+
+    const showAuthError = (err) => {
+      console.error('Erro de autenticação:', err);
+      if (alertBox) {
+        alertBox.className = 'auth-alert error';
+        let msg = err.message || 'Erro ao comunicar com o servidor.';
+        if (msg === 'Failed to fetch') {
+          msg = 'Não foi possível conectar ao servidor Cloudflare. Verifique a conexão ou tente novamente em instantes.';
+        }
+        alertBox.textContent = msg;
+        alertBox.style.display = 'block';
+      }
+    };
+
+    const completeAuthSuccess = async (result) => {
+      const syncLocal = document.getElementById('checkSyncLocalData')?.checked;
+      this.renderAuthHeader();
+
+      // Sincroniza dados locais se o usuário marcou
+      if (syncLocal) {
+        await Sync.sync();
+      }
+
+      Modal.closeAll();
+      formAuth?.reset();
+      this.showToast(result.message || 'Conectado com sucesso à nuvem!');
+      this.refreshUI();
+    };
+
+    const handleGoogleCredential = async (response) => {
+      if (!response?.credential) return;
+      if (spinner) spinner.style.display = 'block';
+      if (submitText) submitText.style.display = 'none';
+      if (alertBox) alertBox.style.display = 'none';
+
+      try {
+        const result = await Auth.loginWithGoogle(response.credential);
+        await completeAuthSuccess(result);
+      } catch (err) {
+        showAuthError(err);
+      } finally {
+        if (spinner) spinner.style.display = 'none';
+        if (submitText) submitText.style.display = 'inline';
+      }
+    };
+
+    const ensureGoogleSignInRendered = async (attempt = 0) => {
+      if (!googleBtnContainer) return;
+
+      const clientId = await Auth.getGoogleClientId();
+      if (!clientId) {
+        googleBtnContainer.innerHTML = '';
+        if (googleStatusBox) {
+          googleStatusBox.textContent = 'Login com Google aguardando configuração do GOOGLE_CLIENT_ID.';
+          googleStatusBox.style.display = 'block';
+        }
+        return;
+      }
+
+      if (window.google?.accounts?.id) {
+        if (googleStatusBox) googleStatusBox.style.display = 'none';
+        if (!this.googleInitialized) {
+          window.google.accounts.id.initialize({
+            client_id: clientId,
+            callback: handleGoogleCredential
+          });
+          this.googleInitialized = true;
+        }
+        googleBtnContainer.innerHTML = '';
+        window.google.accounts.id.renderButton(googleBtnContainer, {
+          theme: 'filled_black',
+          size: 'large',
+          shape: 'rectangular',
+          text: 'continue_with',
+          width: 360,
+          locale: 'pt-BR'
+        });
+      } else if (attempt < 15) {
+        setTimeout(() => ensureGoogleSignInRendered(attempt + 1), 250);
+      } else if (googleStatusBox) {
+        googleStatusBox.textContent = 'SDK do Google indisponível (verifique sua conexão ou bloqueador de scripts).';
+        googleStatusBox.style.display = 'block';
+      }
+    };
 
     // Switch between Login and Register tabs
     const setAuthMode = (mode) => {
@@ -279,6 +378,7 @@ class App {
         if (alertBox) alertBox.style.display = 'none';
         modalAuth?.classList.add('open');
         document.body.style.overflow = 'hidden';
+        ensureGoogleSignInRendered();
         setTimeout(() => document.getElementById('inputAuthEmail')?.focus(), 80);
         return;
       }
@@ -328,7 +428,6 @@ class App {
       const email = document.getElementById('inputAuthEmail')?.value.trim();
       const password = document.getElementById('inputAuthPassword')?.value;
       const name = document.getElementById('inputAuthName')?.value.trim();
-      const syncLocal = document.getElementById('checkSyncLocalData')?.checked;
 
       if (!email || !password) return;
 
@@ -344,28 +443,9 @@ class App {
           result = await Auth.register(email, password, name);
         }
 
-        this.renderAuthHeader();
-
-        // Sincroniza dados locais se o usuário marcou
-        if (syncLocal) {
-          await Sync.sync();
-        }
-
-        Modal.closeAll();
-        formAuth.reset();
-        this.showToast(result.message || 'Conectado com sucesso à nuvem!');
-        this.refreshUI();
+        await completeAuthSuccess(result);
       } catch (err) {
-        console.error('Erro de autenticação:', err);
-        if (alertBox) {
-          alertBox.className = 'auth-alert error';
-          let msg = err.message || 'Erro ao comunicar com o servidor.';
-          if (msg === 'Failed to fetch') {
-            msg = 'Não foi possível conectar ao servidor Cloudflare. Verifique a conexão ou tente novamente em instantes.';
-          }
-          alertBox.textContent = msg;
-          alertBox.style.display = 'block';
-        }
+        showAuthError(err);
       } finally {
         if (spinner) spinner.style.display = 'none';
         if (submitText) submitText.style.display = 'inline';
@@ -403,9 +483,8 @@ class App {
     };
 
     btnHomeBrand?.addEventListener('click', () => {
-      if (searchInput && searchInput.value) {
-        searchInput.value = '';
-        this.searchQuery = '';
+      if (this.searchQuery || (searchInput && searchInput.value)) {
+        this.clearSearch({ skipRefresh: true });
       }
       if (this.personalAiringDay !== 'all') {
         this.personalAiringDay = 'all';
@@ -440,6 +519,9 @@ class App {
       btnBrowseAnimes.classList.add('active');
       syncControlsVisibility({ showViewSwitcher: false, showPersonalControls: false });
       this.refreshUI();
+      if (this.searchQuery.length >= 2 && this.searchScope === 'global') {
+        this.triggerGlobalSearch(true);
+      }
     });
 
     btnUpcomingAnimes?.addEventListener('click', () => {
@@ -457,6 +539,9 @@ class App {
       btnUpcomingAnimes.classList.add('active');
       syncControlsVisibility({ showViewSwitcher: true, showPersonalControls: false });
       this.refreshUI();
+      if (this.searchQuery.length >= 2 && this.searchScope === 'global') {
+        this.triggerGlobalSearch(true);
+      }
     });
   }
 
@@ -481,12 +566,36 @@ class App {
 
   bindSearchAndSort() {
     const searchInput = document.getElementById('filterSearchInput');
+    const clearBtn = document.getElementById('btnClearSearch');
+
     if (searchInput) {
       searchInput.addEventListener('input', (e) => {
-        this.searchQuery = e.target.value.trim().toLowerCase();
+        this.searchQuery = e.target.value.trim();
+        this.updateSearchControlsUI();
         this.refreshUI();
+
+        if (this.searchScope === 'global' && this.searchQuery.length >= 2) {
+          this.triggerGlobalSearch(false);
+        } else {
+          clearTimeout(this.searchDebounceTimer);
+          this.activeSearchToken++;
+          this.isSearchingGlobal = false;
+          this.updateSearchControlsUI();
+        }
+      });
+
+      searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && this.searchQuery) {
+          e.preventDefault();
+          this.clearSearch();
+        }
       });
     }
+
+    clearBtn?.addEventListener('click', () => {
+      this.clearSearch();
+      searchInput?.focus();
+    });
 
     const sortSelect = document.getElementById('sortSelect');
     if (sortSelect) {
@@ -582,6 +691,32 @@ class App {
         return;
       }
 
+      const clearSearchActionBtn = target.closest('[data-action="clear-search"]');
+      if (clearSearchActionBtn) {
+        this.clearSearch();
+        return;
+      }
+
+      const toggleSearchScopeBtn = target.closest('[data-action="toggle-search-scope"]');
+      if (toggleSearchScopeBtn) {
+        this.searchScope = this.searchScope === 'global' ? 'tab' : 'global';
+        if (this.searchScope === 'global' && this.searchQuery.length >= 2) {
+          this.triggerGlobalSearch(true);
+        } else {
+          clearTimeout(this.searchDebounceTimer);
+          this.isSearchingGlobal = false;
+          this.updateSearchControlsUI();
+        }
+        this.refreshUI();
+        return;
+      }
+
+      const loadMoreGlobalSearchBtn = target.closest('[data-action="load-more-global-search"]');
+      if (loadMoreGlobalSearchBtn) {
+        this.loadMoreGlobalSearch();
+        return;
+      }
+
       const loadMoreUpcomingBtn = target.closest('[data-action="load-more-upcoming"]');
       if (loadMoreUpcomingBtn) {
         this.loadMoreUpcoming();
@@ -592,7 +727,7 @@ class App {
       if (addUpcomingBtn) {
         e.stopPropagation();
         const animeId = addUpcomingBtn.getAttribute('data-id');
-        const animeData = (this.upcomingAnimesCache || []).find(a => a.id === animeId);
+        const animeData = this.findExternalAnimeById(animeId);
         if (animeData) {
           Modal.openAddPreviewModal(animeData);
         }
@@ -609,7 +744,7 @@ class App {
         if (localMatch) {
           Modal.openDetailModal(localMatch.id);
         } else {
-          const animeData = (this.upcomingAnimesCache || []).find(a => a.id === animeId);
+          const animeData = this.findExternalAnimeById(animeId);
           if (animeData) {
             Modal.openAddPreviewModal(animeData);
           }
@@ -617,32 +752,28 @@ class App {
         return;
       }
 
-      // 2. Quick add from Recent Releases -> opens Notion Detail Preview to categorize before saving
+      // 2. Quick add from Recent Releases or Global Search -> opens Notion Detail Preview to categorize before saving
       const addRecentBtn = target.closest('[data-action="add-recent"]');
       if (addRecentBtn) {
         e.stopPropagation();
         const animeId = addRecentBtn.getAttribute('data-id');
-        const cacheKey = `${this.recentCategory}_${this.recentYear}_${this.recentSeason}`;
-        const currentList = this.recentAnimesCache[cacheKey] || [];
-        const animeData = currentList.find(a => a.id === animeId);
+        const animeData = this.findExternalAnimeById(animeId);
         if (animeData) {
           Modal.openAddPreviewModal(animeData);
         }
         return;
       }
 
-      // 3. Click on Recent Anime card to preview/categorize or view if already in list
+      // 3. Click on Recent / Global Search Anime card to preview/categorize or view if already in list
       const recentCard = target.closest('.recent-anime-card');
-      if (recentCard && this.currentFilter === 'recent_releases') {
+      if (recentCard) {
         const animeId = recentCard.getAttribute('data-id');
         const allAnimes = Storage.getAll();
         const localMatch = allAnimes.find(a => a.id === animeId);
         if (localMatch) {
           Modal.openDetailModal(localMatch.id);
         } else {
-          const cacheKey = `${this.recentCategory}_${this.recentYear}_${this.recentSeason}`;
-          const currentList = this.recentAnimesCache[cacheKey] || [];
-          const animeData = currentList.find(a => a.id === animeId);
+          const animeData = this.findExternalAnimeById(animeId);
           if (animeData) {
             Modal.openAddPreviewModal(animeData);
           }
@@ -741,14 +872,205 @@ class App {
     });
   }
 
+  updateSearchControlsUI() {
+    const clearBtn = document.getElementById('btnClearSearch');
+    const spinner = document.getElementById('globalSearchSpinner');
+    if (clearBtn) {
+      clearBtn.style.display = this.searchQuery ? 'inline-flex' : 'none';
+    }
+    if (spinner) {
+      const showSpin = Boolean(this.isSearchingGlobal && this.searchScope === 'global' && this.searchQuery.length >= 2);
+      spinner.style.display = showSpin ? 'block' : 'none';
+    }
+  }
+
+  clearSearch({ skipRefresh = false } = {}) {
+    const searchInput = document.getElementById('filterSearchInput');
+    if (searchInput) searchInput.value = '';
+    clearTimeout(this.searchDebounceTimer);
+    this.activeSearchToken++;
+    this.searchQuery = '';
+    this.isSearchingGlobal = false;
+    this.isLoadingMoreSearch = false;
+    this.globalSearchState = { query: '', items: [], page: 1, hasNextPage: false };
+    this.upcomingSearchState = { query: '', items: [], page: 1, hasNextPage: false };
+    this.updateSearchControlsUI();
+    if (!skipRefresh) {
+      this.refreshUI();
+    }
+  }
+
+  findExternalAnimeById(animeId) {
+    if (!animeId) return null;
+    const cacheKey = `${this.recentCategory}_${this.recentYear}_${this.recentSeason}`;
+    const pools = [
+      this.globalSearchState?.items,
+      this.recentAnimesCache?.[cacheKey],
+      this.upcomingSearchState?.items,
+      this.upcomingAnimesCache
+    ];
+    for (const pool of pools) {
+      if (Array.isArray(pool)) {
+        const found = pool.find(a => a && a.id === animeId);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  triggerGlobalSearch(forceImmediate = false) {
+    if (this.searchScope !== 'global' || this.searchQuery.length < 2) return;
+
+    const querySnapshot = this.searchQuery;
+    const queryKey = querySnapshot.toLowerCase();
+    const needsUpcoming = this.currentFilter === 'upcoming_releases';
+
+    const cachedGlobal = this.globalSearchCache.get(queryKey);
+    const cachedUpcoming = needsUpcoming ? this.upcomingSearchCache.get(queryKey) : null;
+
+    if (cachedGlobal && (!needsUpcoming || cachedUpcoming)) {
+      this.globalSearchState = {
+        query: querySnapshot,
+        items: [...cachedGlobal.items],
+        page: cachedGlobal.page,
+        hasNextPage: cachedGlobal.hasNextPage
+      };
+      if (cachedUpcoming) {
+        this.upcomingSearchState = {
+          query: querySnapshot,
+          items: [...cachedUpcoming.items],
+          page: cachedUpcoming.page,
+          hasNextPage: cachedUpcoming.hasNextPage
+        };
+      }
+      this.isSearchingGlobal = false;
+      this.updateSearchControlsUI();
+      this.refreshUI();
+      return;
+    }
+
+    clearTimeout(this.searchDebounceTimer);
+    this.isSearchingGlobal = true;
+    this.updateSearchControlsUI();
+
+    const executeSearch = async () => {
+      const token = ++this.activeSearchToken;
+      try {
+        const globalPromise = cachedGlobal
+          ? Promise.resolve(cachedGlobal)
+          : Api.searchGlobalCatalog(querySnapshot, { page: 1, perPage: 24 });
+        const upcomingPromise = needsUpcoming
+          ? (cachedUpcoming
+              ? Promise.resolve(cachedUpcoming)
+              : Api.searchUpcomingReleases(querySnapshot, { page: 1, perPage: 36 }))
+          : Promise.resolve(null);
+
+        const [globalRes, upcomingRes] = await Promise.all([globalPromise, upcomingPromise]);
+
+        if (!cachedGlobal && globalRes) {
+          this.globalSearchCache.set(queryKey, globalRes);
+        }
+        if (needsUpcoming && !cachedUpcoming && upcomingRes) {
+          this.upcomingSearchCache.set(queryKey, upcomingRes);
+        }
+
+        if (token !== this.activeSearchToken || this.searchQuery.toLowerCase() !== queryKey) {
+          return;
+        }
+
+        if (globalRes) {
+          this.globalSearchState = {
+            query: querySnapshot,
+            items: [...(globalRes.items || [])],
+            page: globalRes.page || 1,
+            hasNextPage: Boolean(globalRes.hasNextPage)
+          };
+        }
+        if (upcomingRes) {
+          this.upcomingSearchState = {
+            query: querySnapshot,
+            items: [...(upcomingRes.items || [])],
+            page: upcomingRes.page || 1,
+            hasNextPage: Boolean(upcomingRes.hasNextPage)
+          };
+        }
+      } catch (err) {
+        console.warn('Falha na busca global:', err);
+      } finally {
+        if (token === this.activeSearchToken) {
+          this.isSearchingGlobal = false;
+          this.updateSearchControlsUI();
+          this.refreshUI();
+        }
+      }
+    };
+
+    if (forceImmediate) {
+      executeSearch();
+    } else {
+      this.searchDebounceTimer = setTimeout(executeSearch, 350);
+    }
+  }
+
+  async loadMoreGlobalSearch() {
+    if (
+      this.isLoadingMoreSearch ||
+      !this.globalSearchState?.hasNextPage ||
+      this.searchQuery.length < 2
+    ) {
+      return;
+    }
+
+    const querySnapshot = this.globalSearchState.query || this.searchQuery;
+    const queryKey = querySnapshot.toLowerCase();
+    const nextPage = (this.globalSearchState.page || 1) + 1;
+
+    this.isLoadingMoreSearch = true;
+    this.refreshUI();
+
+    try {
+      const res = await Api.searchGlobalCatalog(querySnapshot, { page: nextPage, perPage: 24 });
+      if (this.searchQuery.toLowerCase() !== queryKey) return;
+
+      const merged = [...this.globalSearchState.items];
+      for (const item of (res.items || [])) {
+        if (item && !Api.findExactMatch(item, merged)) {
+          merged.push(item);
+        }
+      }
+
+      this.globalSearchState = {
+        query: querySnapshot,
+        items: merged,
+        page: res.page || nextPage,
+        hasNextPage: Boolean(res.hasNextPage)
+      };
+
+      this.globalSearchCache.set(queryKey, {
+        items: [...merged],
+        page: this.globalSearchState.page,
+        hasNextPage: this.globalSearchState.hasNextPage
+      });
+    } catch (err) {
+      console.warn('Erro ao carregar mais resultados da busca global:', err);
+    } finally {
+      this.isLoadingMoreSearch = false;
+      this.refreshUI();
+    }
+  }
+
   filterAndSortAnimes(animes) {
     let list = [...animes];
 
-    // Status / Category Filter
-    if (this.currentFilter === 'favorites') {
-      list = list.filter(a => a.favorite);
-    } else if (this.currentFilter !== 'all' && this.currentFilter !== 'recent_releases' && this.currentFilter !== 'upcoming_releases') {
-      list = list.filter(a => a.status === this.currentFilter);
+    const bypassTabFilter = Boolean(this.searchQuery && this.searchScope === 'global');
+
+    // Status / Category Filter (bypassed during global search so all personal tabs are searched)
+    if (!bypassTabFilter) {
+      if (this.currentFilter === 'favorites') {
+        list = list.filter(a => a.favorite);
+      } else if (this.currentFilter !== 'all' && this.currentFilter !== 'recent_releases' && this.currentFilter !== 'upcoming_releases') {
+        list = list.filter(a => a.status === this.currentFilter);
+      }
     }
 
     // Release Day Filter (personal list - only active ongoing animes)
@@ -763,12 +1085,7 @@ class App {
 
     // Search Query Filter
     if (this.searchQuery) {
-      list = list.filter(a => {
-        const t = (a.title || '').toLowerCase();
-        const ot = (a.originalTitle || '').toLowerCase();
-        const g = (a.genres || []).join(' ').toLowerCase();
-        return t.includes(this.searchQuery) || ot.includes(this.searchQuery) || g.includes(this.searchQuery);
-      });
+      list = list.filter(a => matchesAnimeQuery(a, this.searchQuery));
     }
 
     // Sorter
@@ -797,14 +1114,18 @@ class App {
     if (!container) return;
 
     const cacheKey = `${this.recentCategory}_${this.recentYear}_${this.recentSeason}`;
+    const isGlobalSearch = Boolean(this.searchScope === 'global' && this.searchQuery.length >= 2);
 
-    if (!this.recentAnimesCache[cacheKey] || this.recentAnimesCache[cacheKey].length === 0) {
+    if (!isGlobalSearch && (!this.recentAnimesCache[cacheKey] || this.recentAnimesCache[cacheKey].length === 0)) {
       this.isLoadingRecent = true;
       Render.renderRecentReleases([], allAnimes, container, {
         category: this.recentCategory,
         year: this.recentYear,
         season: this.recentSeason,
-        airingDay: this.recentAiringDay
+        airingDay: this.recentAiringDay,
+        searchQuery: this.searchQuery,
+        searchScope: this.searchScope,
+        isSearchingGlobal: this.isSearchingGlobal
       }, true);
 
       const data = await Api.getSeasonalReleases({
@@ -820,9 +1141,9 @@ class App {
     }
 
     const cached = this.recentAnimesCache[cacheKey] || [];
-    let list = cached;
+    let list = [...cached];
 
-    if (this.recentCategory === 'airing' && this.recentAiringDay !== 'all') {
+    if (!isGlobalSearch && this.recentCategory === 'airing' && this.recentAiringDay !== 'all') {
       list = list.filter(a => {
         const day = getEffectiveAiringDay(a);
         return day !== null && String(day) === String(this.recentAiringDay);
@@ -830,18 +1151,35 @@ class App {
     }
 
     if (this.searchQuery) {
-      list = list.filter(a => {
-        const t = (a.title || '').toLowerCase();
-        const ot = (a.originalTitle || '').toLowerCase();
-        return t.includes(this.searchQuery) || ot.includes(this.searchQuery);
-      });
+      const tabMatches = list.filter(a => matchesAnimeQuery(a, this.searchQuery));
+
+      if (isGlobalSearch) {
+        const hasFreshGlobal = this.globalSearchState.query.toLowerCase() === this.searchQuery.toLowerCase();
+        const globalItems = hasFreshGlobal ? [...this.globalSearchState.items] : [];
+        const combined = [...globalItems];
+        for (const item of tabMatches) {
+          if (!Api.findExactMatch(item, combined)) {
+            combined.push(item);
+          }
+        }
+        list = combined;
+      } else {
+        list = tabMatches;
+      }
     }
 
     Render.renderRecentReleases(list, allAnimes, container, {
       category: this.recentCategory,
       year: this.recentYear,
       season: this.recentSeason,
-      airingDay: this.recentAiringDay
+      airingDay: this.recentAiringDay,
+      searchQuery: this.searchQuery,
+      searchScope: this.searchScope,
+      isSearchingGlobal: this.isSearchingGlobal,
+      hasNextPage: isGlobalSearch && this.globalSearchState.query.toLowerCase() === this.searchQuery.toLowerCase()
+        ? this.globalSearchState.hasNextPage
+        : false,
+      isLoadingMore: this.isLoadingMoreSearch
     }, false);
   }
 
@@ -850,14 +1188,19 @@ class App {
     const allAnimes = Storage.getAll();
     if (!container) return;
 
-    if (this.upcomingPage === 0 && this.upcomingAnimesCache.length === 0) {
+    const isGlobalSearch = Boolean(this.searchScope === 'global' && this.searchQuery.length >= 2);
+
+    if (!isGlobalSearch && this.upcomingPage === 0 && this.upcomingAnimesCache.length === 0) {
       Render.renderUpcomingReleases([], allAnimes, container, {
         filter: this.upcomingFilter,
         format: this.upcomingFormat,
         sort: this.upcomingSort,
         viewMode: this.currentView,
         hasNextPage: false,
-        isLoadingMore: false
+        isLoadingMore: false,
+        searchQuery: this.searchQuery,
+        searchScope: this.searchScope,
+        isSearchingGlobal: this.isSearchingGlobal
       }, true);
 
       const res = await Api.getUpcomingReleases({ page: 1, perPage: 36 });
@@ -867,6 +1210,18 @@ class App {
     }
 
     let list = [...this.upcomingAnimesCache];
+
+    if (isGlobalSearch && this.upcomingSearchState.query.toLowerCase() === this.searchQuery.toLowerCase()) {
+      const mergedUpcoming = [...this.upcomingSearchState.items];
+      for (const item of list) {
+        if (matchesAnimeQuery(item, this.searchQuery) && !Api.findExactMatch(item, mergedUpcoming)) {
+          mergedUpcoming.push(item);
+        }
+      }
+      list = mergedUpcoming;
+    } else if (this.searchQuery) {
+      list = list.filter(a => matchesAnimeQuery(a, this.searchQuery));
+    }
 
     if (this.upcomingFilter === 'dated') {
       list = list.filter(a => formatUpcomingDate(a).kind !== 'announced');
@@ -882,23 +1237,20 @@ class App {
       list = list.filter(a => a.format !== 'TV' && a.format !== 'TV_SHORT' && a.format !== 'MOVIE');
     }
 
-    if (this.searchQuery) {
-      list = list.filter(a => {
-        const t = (a.title || '').toLowerCase();
-        const ot = (a.originalTitle || '').toLowerCase();
-        const st = (a.studio || '').toLowerCase();
-        const g = (a.genres || []).join(' ').toLowerCase();
-        return t.includes(this.searchQuery) || ot.includes(this.searchQuery) || st.includes(this.searchQuery) || g.includes(this.searchQuery);
-      });
-    }
-
     if (this.upcomingSort === 'date') {
       list.sort((a, b) => {
         const diff = getUpcomingSortKey(a) - getUpcomingSortKey(b);
         return diff !== 0 ? diff : (b.userCount || 0) - (a.userCount || 0);
       });
-    } else {
+    } else if (!isGlobalSearch) {
       list.sort((a, b) => (b.userCount || 0) - (a.userCount || 0));
+    }
+
+    let globalFallbackAnimes = [];
+    let globalHasNextPage = false;
+    if (isGlobalSearch && this.globalSearchState.query.toLowerCase() === this.searchQuery.toLowerCase()) {
+      globalFallbackAnimes = this.globalSearchState.items.filter(item => !Api.findExactMatch(item, list));
+      globalHasNextPage = this.globalSearchState.hasNextPage;
     }
 
     Render.renderUpcomingReleases(list, allAnimes, container, {
@@ -907,7 +1259,13 @@ class App {
       sort: this.upcomingSort,
       viewMode: this.currentView,
       hasNextPage: this.upcomingHasNextPage,
-      isLoadingMore: this.isLoadingMoreUpcoming
+      isLoadingMore: this.isLoadingMoreUpcoming,
+      searchQuery: this.searchQuery,
+      searchScope: this.searchScope,
+      isSearchingGlobal: this.isSearchingGlobal,
+      globalFallbackAnimes,
+      globalHasNextPage,
+      isLoadingMoreGlobal: this.isLoadingMoreSearch
     }, false);
   }
 
@@ -950,6 +1308,32 @@ class App {
       if (container) {
         if (this.personalAiringDay !== 'all' && this.personalAiringSyncState === 'syncing') {
           Render.renderPersonalAiringLoading(container);
+        } else if (this.searchQuery) {
+          const personalMatches = this.filterAndSortAnimes(allAnimes);
+          const isGlobalReady =
+            this.searchScope === 'global' &&
+            this.searchQuery.length >= 2 &&
+            this.globalSearchState.query.toLowerCase() === this.searchQuery.toLowerCase();
+
+          const globalAnimes = isGlobalReady
+            ? this.globalSearchState.items.filter(item => !Api.findExactMatch(item, allAnimes))
+            : [];
+
+          Render.renderPersonalSearchView({
+            query: this.searchQuery,
+            scope: this.searchScope,
+            viewMode: this.currentView,
+            personalAnimes: personalMatches,
+            allLocalAnimes: allAnimes,
+            globalAnimes,
+            isLoadingGlobal: this.isSearchingGlobal,
+            hasNextPage: isGlobalReady ? this.globalSearchState.hasNextPage : false,
+            isLoadingMore: this.isLoadingMoreSearch,
+            emptyOptions: {
+              hasAiringFilter: this.personalAiringDay !== 'all',
+              hasStatusFilter: this.currentFilter !== 'all'
+            }
+          }, container);
         } else {
           const filteredAnimes = this.filterAndSortAnimes(allAnimes);
           const emptyOptions = {

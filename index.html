@@ -36,6 +36,9 @@
   <link rel="stylesheet" href="css/main.css" />
   <link rel="stylesheet" href="css/components.css" />
   <link rel="stylesheet" href="css/modal.css" />
+
+  <!-- Google Identity Services (Login com Google) -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
   <!-- Top Navigation Bar -->
@@ -140,8 +143,12 @@
       <!-- Sub-controls: Search, Sorter, View Switcher -->
       <div class="sub-controls">
         <div class="search-box">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-          <input type="text" id="filterSearchInput" class="search-input" placeholder="Filtrar por nome, japonês ou gênero..." />
+          <svg class="search-box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <input type="text" id="filterSearchInput" class="search-input" placeholder="Buscar na sua lista e no catálogo global..." autocomplete="off" />
+          <div class="search-spinner search-box-spinner" id="globalSearchSpinner" aria-hidden="true"></div>
+          <button type="button" class="search-clear-btn" id="btnClearSearch" title="Limpar busca" aria-label="Limpar busca" style="display: none;">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
         </div>
 
         <div class="sub-controls-right">
@@ -567,6 +574,13 @@
             </button>
           </div>
         </form>
+
+        <!-- Login Social com Google -->
+        <div class="auth-google-section" id="googleAuthSection">
+          <div class="auth-divider"><span>ou</span></div>
+          <div id="googleSignInBtn" class="auth-google-btn-wrapper"></div>
+          <div id="googleAuthStatus" class="auth-google-status" style="display: none;"></div>
+        </div>
       </div>
     </div>
   </div>

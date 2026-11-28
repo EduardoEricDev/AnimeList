@@ -698,6 +698,137 @@
   transform: none;
 }
 
+/* ==========================================================================
+   Unified / Global Search Banner & Sections
+   ========================================================================== */
+
+.global-search-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.search-scope-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  padding: 0.7rem 1rem;
+  background: rgba(35, 131, 226, 0.08);
+  border: 1px solid rgba(35, 131, 226, 0.28);
+  border-radius: var(--border-radius-md);
+}
+
+.search-scope-banner.tab-only {
+  background: var(--bg-card);
+  border-color: var(--border-subtle);
+}
+
+.search-scope-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  font-size: 0.86rem;
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.search-scope-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 0.18rem 0.55rem;
+  border-radius: var(--border-radius-pill);
+  background: rgba(35, 131, 226, 0.2);
+  color: #82c4ff;
+  border: 1px solid rgba(35, 131, 226, 0.35);
+  white-space: nowrap;
+}
+
+.search-scope-banner.tab-only .search-scope-pill {
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border-color: var(--border-medium);
+}
+
+.search-scope-summary {
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+}
+
+.search-scope-summary strong {
+  color: var(--text-primary);
+}
+
+.search-scope-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.search-scope-btn {
+  font-size: 0.78rem;
+  padding: 0.32rem 0.65rem;
+}
+
+.search-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.search-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.search-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 700;
+  color: #f4f4f4;
+}
+
+.search-section-count {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.search-loading-inline {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1.5rem 1rem;
+  background: var(--bg-card);
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--border-radius-md);
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+}
+
+.search-empty-inline {
+  padding: 0.85rem 1rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--border-radius-md);
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
+
 @media (max-width: 640px) {
   .anime-gallery-grid {
     grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));

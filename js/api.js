@@ -172,13 +172,51 @@ function getSeasonFromDate(dateStr) {
   return 'Outono';
 }
 
-function normalizeTitle(str) {
+export function normalizeTitle(str) {
   return String(str || '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
+}
+
+function getAnimeTitleVariants(anime) {
+  if (!anime) return [];
+  const variants = [
+    anime.title,
+    anime.canonicalTitle,
+    anime.originalTitle
+  ];
+  const parenMatch = String(anime.originalTitle || '').match(/\(([^)]+)\)/);
+  if (parenMatch) variants.push(parenMatch[1]);
+  return variants.map(normalizeTitle).filter(Boolean);
+}
+
+export function matchesAnimeQuery(anime, query) {
+  if (!anime) return false;
+  const normQuery = normalizeTitle(query);
+  if (!normQuery) return true;
+
+  const rawQuery = String(query || '').trim().toLowerCase();
+  const rawFields = [
+    anime.title,
+    anime.canonicalTitle,
+    anime.originalTitle,
+    anime.studio,
+    Array.isArray(anime.genres) ? anime.genres.join(' ') : ''
+  ].map(v => String(v || '').toLowerCase()).join(' ');
+
+  if (rawQuery && rawFields.includes(rawQuery)) {
+    return true;
+  }
+
+  const normHaystack = normalizeTitle(rawFields);
+  if (!normHaystack) return false;
+  if (normHaystack.includes(normQuery)) return true;
+
+  const tokens = normQuery.split(' ').filter(Boolean);
+  return tokens.length > 1 && tokens.every(tok => normHaystack.includes(tok));
 }
 
 function stripHtml(str) {
@@ -230,9 +268,27 @@ const ANILIST_MEDIA_FIELDS = `
 `;
 
 const ANILIST_SEARCH_QUERY = `
-  query ($search: String, $perPage: Int) {
-    Page(page: 1, perPage: $perPage) {
+  query ($search: String, $page: Int, $perPage: Int) {
+    Page(page: $page, perPage: $perPage) {
+      pageInfo {
+        currentPage
+        hasNextPage
+      }
       media(search: $search, type: ANIME, isAdult: false, sort: [SEARCH_MATCH, POPULARITY_DESC]) {
+        ${ANILIST_MEDIA_FIELDS}
+      }
+    }
+  }
+`;
+
+const ANILIST_UPCOMING_SEARCH_QUERY = `
+  query ($search: String, $page: Int, $perPage: Int) {
+    Page(page: $page, perPage: $perPage) {
+      pageInfo {
+        currentPage
+        hasNextPage
+      }
+      media(search: $search, status: NOT_YET_RELEASED, type: ANIME, isAdult: false, format_not: MUSIC, sort: [SEARCH_MATCH, POPULARITY_DESC]) {
         ${ANILIST_MEDIA_FIELDS}
       }
     }
@@ -288,7 +344,7 @@ export const Api = {
   /**
    * Queries AniList GraphQL API for anime metadata (accurate episode counts for ongoing series, genres, studios)
    */
-  async searchAniList(query, limit = 6) {
+  async searchAniList(query, limit = 6, page = 1) {
     if (!query || query.trim().length < 2) return [];
     try {
       const response = await fetch(ANILIST_URL, {
@@ -299,7 +355,7 @@ export const Api = {
         },
         body: JSON.stringify({
           query: ANILIST_SEARCH_QUERY,
-          variables: { search: query.trim(), perPage: limit }
+          variables: { search: query.trim(), page: Math.max(1, Number(page) || 1), perPage: limit }
         })
       });
       if (!response.ok) return [];
@@ -314,35 +370,34 @@ export const Api = {
   },
 
   /**
-   * Finds the best matching anime from a candidate list by comparing title variants
+   * Finds an exact match (by ID or exact normalized title variants) without collapsing distinct seasons/titles
    */
-  findBestMatch(target, candidates) {
+  findExactMatch(target, candidates) {
     if (!target || !Array.isArray(candidates) || candidates.length === 0) return null;
-    const targetNames = [
-      target.title,
-      target.canonicalTitle,
-      target.originalTitle
-    ].map(normalizeTitle).filter(Boolean);
-
-    // Strip parenthetical romaji from originalTitle like "ワンピース (One Piece)"
-    const parenMatch = String(target.originalTitle || '').match(/\(([^)]+)\)/);
-    if (parenMatch) {
-      targetNames.push(normalizeTitle(parenMatch[1]));
+    if (target.id) {
+      const idMatch = candidates.find(c => c && c.id === target.id);
+      if (idMatch) return idMatch;
     }
 
-    for (const candidate of candidates) {
-      const candNames = [
-        candidate.title,
-        candidate.canonicalTitle,
-        candidate.originalTitle
-      ].map(normalizeTitle).filter(Boolean);
-      const candParen = String(candidate.originalTitle || '').match(/\(([^)]+)\)/);
-      if (candParen) candNames.push(normalizeTitle(candParen[1]));
+    const targetNames = getAnimeTitleVariants(target);
+    if (targetNames.length === 0) return null;
 
+    for (const candidate of candidates) {
+      const candNames = getAnimeTitleVariants(candidate);
       if (targetNames.some(tn => candNames.some(cn => tn === cn))) {
         return candidate;
       }
     }
+    return null;
+  },
+
+  /**
+   * Finds the best matching anime from a candidate list by comparing title variants
+   */
+  findBestMatch(target, candidates) {
+    const exact = this.findExactMatch(target, candidates);
+    if (exact) return exact;
+    if (!target || !Array.isArray(candidates) || candidates.length === 0) return null;
 
     // Partial/prefix match fallback when exact normalized match isn't found
     const primary = normalizeTitle(target.title);
@@ -480,7 +535,7 @@ export const Api = {
     const trimmed = query.trim();
 
     const kitsuPromise = fetch(
-      `${KITSU_BASE_URL}/anime?filter[text]=${encodeURIComponent(trimmed)}&include=${KITSU_INCLUDES}&page[limit]=6`,
+      `${KITSU_BASE_URL}/anime?filter[text]=${encodeURIComponent(trimmed)}&include=${KITSU_INCLUDES}&page[limit]=8`,
       { headers: { 'Accept': 'application/vnd.api+json' } }
     ).then(async (res) => {
       if (!res.ok) return [];
@@ -493,22 +548,22 @@ export const Api = {
       return [];
     });
 
-    const anilistPromise = this.searchAniList(trimmed, 6);
+    const anilistPromise = this.searchAniList(trimmed, 10);
 
     const [kitsuItems, anilistItems] = await Promise.all([kitsuPromise, anilistPromise]);
 
     if (kitsuItems.length > 0) {
       const merged = kitsuItems.map(item => {
-        const match = this.findBestMatch(item, anilistItems);
+        const match = this.findExactMatch(item, anilistItems);
         return match ? this.mergeAnimeMetadata(item, match) : item;
       });
-      // Append unique AniList results not covered by Kitsu's top 6
+      // Append unique AniList results not covered by Kitsu
       for (const alItem of anilistItems) {
-        if (!this.findBestMatch(alItem, merged)) {
+        if (!this.findExactMatch(alItem, merged)) {
           merged.push(alItem);
         }
       }
-      return merged.slice(0, 8);
+      return merged.slice(0, 12);
     }
 
     if (anilistItems.length > 0) {
@@ -517,7 +572,7 @@ export const Api = {
 
     // 3. Fallback to Jikan API (MyAnimeList)
     try {
-      const url = `${JIKAN_BASE_URL}/anime?q=${encodeURIComponent(trimmed)}&limit=6&sfw=true`;
+      const url = `${JIKAN_BASE_URL}/anime?q=${encodeURIComponent(trimmed)}&limit=10&sfw=true`;
       const response = await fetch(url);
 
       if (response.ok) {
@@ -531,6 +586,183 @@ export const Api = {
     }
 
     return [];
+  },
+
+  /**
+   * Searches the global catalog (AniList primary + Kitsu unique merge on page 1, with Kitsu/Jikan fallbacks)
+   * Designed for the main general search bar with pagination support.
+   */
+  async searchGlobalCatalog(query, { page = 1, perPage = 24 } = {}) {
+    if (!query || query.trim().length < 2) {
+      return { items: [], page: 1, hasNextPage: false };
+    }
+
+    const trimmed = query.trim();
+    const pageNum = Math.max(1, Number(page) || 1);
+    const limitNum = Math.min(50, Math.max(10, Number(perPage) || 24));
+
+    const anilistPromise = this.queryAniList(ANILIST_SEARCH_QUERY, {
+      search: trimmed,
+      page: pageNum,
+      perPage: limitNum
+    }).then((data) => {
+      const pageObj = data?.Page;
+      const rawList = pageObj?.media || [];
+      const seenIds = new Set();
+      const items = [];
+      for (const m of rawList) {
+        if (m && !seenIds.has(m.id)) {
+          seenIds.add(m.id);
+          items.push(this.formatAniListData(m));
+        }
+      }
+      return {
+        ok: true,
+        items,
+        page: pageObj?.pageInfo?.currentPage || pageNum,
+        hasNextPage: Boolean(pageObj?.pageInfo?.hasNextPage)
+      };
+    }).catch((err) => {
+      console.warn('AniList busca global falhou:', err);
+      return { ok: false, items: [], page: pageNum, hasNextPage: false };
+    });
+
+    // Query Kitsu in parallel on page 1 to ensure Kitsu-exclusive / PT-BR titles also surface
+    const kitsuPromise = pageNum === 1
+      ? fetch(
+          `${KITSU_BASE_URL}/anime?filter[text]=${encodeURIComponent(trimmed)}&include=${KITSU_INCLUDES}&page[limit]=10`,
+          { headers: { 'Accept': 'application/vnd.api+json' } }
+        ).then(async (res) => {
+          if (!res.ok) return { items: [], hasNextPage: false };
+          const json = await res.json();
+          const includedMap = buildIncludedMap(json.included);
+          return {
+            items: (json.data || []).map(item => this.formatKitsuData(item, null, null, includedMap)),
+            hasNextPage: Boolean(json.links?.next)
+          };
+        }).catch(() => ({ items: [], hasNextPage: false }))
+      : Promise.resolve({ items: [], hasNextPage: false });
+
+    const [alRes, kitsuRes] = await Promise.all([anilistPromise, kitsuPromise]);
+
+    if (alRes.ok && (alRes.items.length > 0 || pageNum > 1)) {
+      const combined = [...alRes.items];
+      for (const kItem of kitsuRes.items) {
+        if (!this.findExactMatch(kItem, combined)) {
+          combined.push(kItem);
+        }
+      }
+      return {
+        items: combined,
+        page: alRes.page,
+        hasNextPage: alRes.hasNextPage
+      };
+    }
+
+    if (kitsuRes.items.length > 0) {
+      return {
+        items: kitsuRes.items,
+        page: 1,
+        hasNextPage: kitsuRes.hasNextPage
+      };
+    }
+
+    // Fallback paginated Kitsu (page > 1) or Jikan
+    try {
+      const kitsuLimit = Math.min(20, limitNum);
+      const offset = (pageNum - 1) * kitsuLimit;
+      const res = await fetch(
+        `${KITSU_BASE_URL}/anime?filter[text]=${encodeURIComponent(trimmed)}&include=${KITSU_INCLUDES}&page[limit]=${kitsuLimit}&page[offset]=${offset}`,
+        { headers: { 'Accept': 'application/vnd.api+json' } }
+      );
+      if (res.ok) {
+        const json = await res.json();
+        const includedMap = buildIncludedMap(json.included);
+        const items = (json.data || []).map(item => this.formatKitsuData(item, null, null, includedMap));
+        if (items.length > 0) {
+          return { items, page: pageNum, hasNextPage: Boolean(json.links?.next) };
+        }
+      }
+    } catch (err) {
+      console.warn('Kitsu busca global fallback falhou:', err);
+    }
+
+    try {
+      const jikanLimit = Math.min(20, limitNum);
+      const res = await fetch(
+        `${JIKAN_BASE_URL}/anime?q=${encodeURIComponent(trimmed)}&limit=${jikanLimit}&page=${pageNum}&sfw=true`
+      );
+      if (res.ok) {
+        const json = await res.json();
+        const items = Array.isArray(json.data) ? json.data.map(item => this.formatJikanData(item)) : [];
+        return {
+          items,
+          page: pageNum,
+          hasNextPage: Boolean(json.pagination?.has_next_page)
+        };
+      }
+    } catch (err) {
+      console.warn('Jikan busca global fallback falhou:', err);
+    }
+
+    return { items: [], page: pageNum, hasNextPage: false };
+  },
+
+  /**
+   * Searches upcoming / announced animes (NOT_YET_RELEASED) by query
+   */
+  async searchUpcomingReleases(query, { page = 1, perPage = 36 } = {}) {
+    if (!query || query.trim().length < 2) {
+      return { items: [], page: 1, hasNextPage: false };
+    }
+
+    const trimmed = query.trim();
+    const pageNum = Math.max(1, Number(page) || 1);
+    const limitNum = Math.min(50, Math.max(10, Number(perPage) || 36));
+
+    try {
+      const data = await this.queryAniList(ANILIST_UPCOMING_SEARCH_QUERY, {
+        search: trimmed,
+        page: pageNum,
+        perPage: limitNum
+      });
+      const pageObj = data?.Page;
+      const rawList = pageObj?.media || [];
+      const seenIds = new Set();
+      const items = [];
+      for (const m of rawList) {
+        if (m && !seenIds.has(m.id)) {
+          seenIds.add(m.id);
+          items.push(this.formatAniListData(m));
+        }
+      }
+      return {
+        items,
+        page: pageObj?.pageInfo?.currentPage || pageNum,
+        hasNextPage: Boolean(pageObj?.pageInfo?.hasNextPage)
+      };
+    } catch (err) {
+      console.warn('AniList busca upcoming falhou, tentando fallback Kitsu:', err);
+    }
+
+    try {
+      const kitsuLimit = Math.min(20, limitNum);
+      const offset = (pageNum - 1) * kitsuLimit;
+      const url = `${KITSU_BASE_URL}/anime?filter[text]=${encodeURIComponent(trimmed)}&filter[status]=upcoming&include=${KITSU_INCLUDES}&page[limit]=${kitsuLimit}&page[offset]=${offset}`;
+      const res = await fetch(url, { headers: { 'Accept': 'application/vnd.api+json' } });
+      if (!res.ok) throw new Error(`Status ${res.status}`);
+      const json = await res.json();
+      const includedMap = buildIncludedMap(json.included);
+      const items = (json.data || []).map(item => this.formatKitsuData(item, null, null, includedMap));
+      return {
+        items,
+        page: pageNum,
+        hasNextPage: Boolean(json.links?.next)
+      };
+    } catch (err) {
+      console.warn('Kitsu busca upcoming falhou:', err);
+      return { items: [], page: pageNum, hasNextPage: false };
+    }
   },
 
   /**

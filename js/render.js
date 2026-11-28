@@ -67,6 +67,45 @@ export const Render = {
   },
 
   /**
+   * Matches an external anime against the user's personal list accurately
+   */
+  findLocalMatch(anime, localAnimes) {
+    if (!anime || !Array.isArray(localAnimes) || localAnimes.length === 0) return null;
+    return Api.findExactMatch(anime, localAnimes) || localAnimes.find(l =>
+      l.id === anime.id ||
+      (l.title && anime.title && l.title.toLowerCase() === anime.title.toLowerCase()) ||
+      (l.originalTitle && anime.originalTitle && l.originalTitle.toLowerCase() === anime.originalTitle.toLowerCase())
+    ) || null;
+  },
+
+  /**
+   * Renders a slim search scope banner showing whether search is global or tab-restricted
+   */
+  createSearchScopeBannerHTML({ query = '', scope = 'global', summaryText = '' } = {}) {
+    const isGlobal = scope === 'global';
+    return `
+      <div class="search-scope-banner ${isGlobal ? '' : 'tab-only'}">
+        <div class="search-scope-info">
+          <span class="search-scope-pill">
+            ${isGlobal ? '🌐 Busca Geral' : '📑 Apenas nesta aba'}
+          </span>
+          <span class="search-scope-summary">
+            Buscando <strong>"${this.escapeHTML(query)}"</strong>${summaryText ? ` • ${this.escapeHTML(summaryText)}` : ''}
+          </span>
+        </div>
+        <div class="search-scope-actions">
+          <button type="button" class="btn search-scope-btn" data-action="toggle-search-scope">
+            ${isGlobal ? 'Filtrar só esta aba' : 'Expandir para busca geral'}
+          </button>
+          <button type="button" class="btn search-scope-btn" data-action="clear-search">
+            Limpar busca
+          </button>
+        </div>
+      </div>
+    `;
+  },
+
+  /**
    * Renders the gallery grid view
    */
   renderGallery(animes, container, emptyOptions = {}) {
@@ -82,6 +121,151 @@ export const Render = {
     `;
 
     container.innerHTML = html;
+  },
+
+  /**
+   * Renders personal list search results + global catalog API results in one unified view
+   */
+  renderPersonalSearchView({
+    query = '',
+    scope = 'global',
+    viewMode = 'gallery',
+    personalAnimes = [],
+    allLocalAnimes = [],
+    globalAnimes = [],
+    isLoadingGlobal = false,
+    hasNextPage = false,
+    isLoadingMore = false,
+    emptyOptions = {}
+  }, container) {
+    const isGlobal = scope === 'global';
+    const showGlobalSection = isGlobal && query.trim().length >= 2;
+    const totalPersonal = personalAnimes.length;
+    const totalGlobal = globalAnimes.length;
+
+    let summaryText = `${totalPersonal} ${totalPersonal === 1 ? 'na sua lista' : 'na sua lista'}`;
+    if (showGlobalSection) {
+      summaryText += isLoadingGlobal && totalGlobal === 0
+        ? ' • consultando catálogo global...'
+        : ` • ${totalGlobal} ${totalGlobal === 1 ? 'novo no catálogo global' : 'novos no catálogo global'}`;
+    }
+
+    const bannerHtml = this.createSearchScopeBannerHTML({ query, scope, summaryText });
+
+    // If neither personal nor global has anything (and not loading), render clean empty state
+    if (totalPersonal === 0 && (!showGlobalSection || (!isLoadingGlobal && totalGlobal === 0))) {
+      container.innerHTML = `
+        <div class="global-search-wrapper">
+          ${bannerHtml}
+          ${this.getEmptyStateHTML({ ...emptyOptions, searchQuery: query })}
+        </div>
+      `;
+      return;
+    }
+
+    let personalContentHtml = '';
+    if (totalPersonal > 0) {
+      if (viewMode === 'table') {
+        personalContentHtml = `
+          <div class="anime-table-container">
+            <table class="anime-table">
+              <thead>
+                <tr>
+                  <th style="width: 40px; text-align: center;">★</th>
+                  <th>Anime / Título</th>
+                  <th style="width: 130px;">Status</th>
+                  <th style="width: 150px;">Progresso</th>
+                  <th style="width: 80px;">Nota</th>
+                  <th style="width: 130px;">Temporada</th>
+                  <th>Gêneros</th>
+                  <th style="width: 90px; text-align: center;">Links</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${personalAnimes.map(anime => this.createTableRowHTML(anime)).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      } else {
+        personalContentHtml = `
+          <div class="anime-gallery-grid">
+            ${personalAnimes.map(anime => this.createGalleryCardHTML(anime)).join('')}
+          </div>
+        `;
+      }
+    } else {
+      personalContentHtml = `
+        <div class="search-empty-inline">
+          Nenhum anime na sua lista pessoal corresponde a <strong>"${this.escapeHTML(query)}"</strong>.
+        </div>
+      `;
+    }
+
+    let globalSectionHtml = '';
+    if (showGlobalSection) {
+      let globalBodyHtml = '';
+      if (isLoadingGlobal && totalGlobal === 0) {
+        globalBodyHtml = `
+          <div class="search-loading-inline">
+            <div class="search-spinner inline-spinner"></div>
+            <span>Buscando "${this.escapeHTML(query)}" no catálogo global (AniList / Kitsu)...</span>
+          </div>
+        `;
+      } else if (totalGlobal > 0) {
+        globalBodyHtml = `
+          <div class="anime-gallery-grid">
+            ${globalAnimes.map(anime => this.createRecentCardHTML(anime, allLocalAnimes)).join('')}
+          </div>
+          ${hasNextPage ? `
+            <div class="load-more-wrap">
+              <button
+                type="button"
+                class="btn btn-load-more"
+                data-action="load-more-global-search"
+                ${isLoadingMore ? 'disabled' : ''}
+              >
+                ${isLoadingMore ? '<span class="search-spinner inline-spinner"></span> Carregando mais...' : 'Carregar mais resultados'}
+              </button>
+            </div>
+          ` : ''}
+        `;
+      } else {
+        globalBodyHtml = `
+          <div class="search-empty-inline">
+            Nenhuma outra obra encontrada no catálogo global para "${this.escapeHTML(query)}".
+          </div>
+        `;
+      }
+
+      globalSectionHtml = `
+        <section class="search-section">
+          <div class="search-section-header">
+            <h3 class="search-section-title">🌐 No Catálogo Global</h3>
+            <span class="search-section-count">
+              ${isLoadingGlobal && totalGlobal === 0 ? 'Buscando...' : `${totalGlobal} ${totalGlobal === 1 ? 'resultado' : 'resultados'}`}
+            </span>
+          </div>
+          ${globalBodyHtml}
+        </section>
+      `;
+    }
+
+    container.innerHTML = `
+      <div class="global-search-wrapper">
+        ${bannerHtml}
+        <section class="search-section">
+          <div class="search-section-header">
+            <h3 class="search-section-title">
+              📚 Na Sua Lista ${isGlobal ? '(Todas as Abas)' : '(Aba Atual)'}
+            </h3>
+            <span class="search-section-count">${totalPersonal} ${totalPersonal === 1 ? 'encontrado' : 'encontrados'}</span>
+          </div>
+          ${personalContentHtml}
+        </section>
+        ${globalSectionHtml}
+      </div>
+    `;
   },
 
   /**
@@ -300,6 +484,23 @@ export const Render = {
       `;
     }
 
+    if (options.searchQuery) {
+      return `
+        <div class="empty-state">
+          <div class="empty-icon">🔍</div>
+          <h3 class="empty-title">Nenhum anime encontrado para "${this.escapeHTML(options.searchQuery)}"</h3>
+          <p class="empty-desc">Tente outro termo em inglês/japonês ou adicione a obra manualmente no botão abaixo.</p>
+          <div style="display: flex; gap: 0.65rem; justify-content: center; flex-wrap: wrap;">
+            <button type="button" class="btn" data-action="clear-search">Limpar Busca</button>
+            <button type="button" class="btn btn-primary" id="btnOpenAddModalEmpty">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+              Adicionar Anime
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
     return `
       <div class="empty-state">
         <div class="empty-icon">📂</div>
@@ -316,7 +517,17 @@ export const Render = {
   /**
    * Renders the Recent Releases explorer view
    */
-  renderRecentReleases(recentAnimes, localAnimes, container, { category = 'seasonal', year = new Date().getFullYear(), season = 'all', airingDay = 'all' } = {}, isLoading = false) {
+  renderRecentReleases(recentAnimes, localAnimes, container, {
+    category = 'seasonal',
+    year = new Date().getFullYear(),
+    season = 'all',
+    airingDay = 'all',
+    searchQuery = '',
+    searchScope = 'global',
+    isSearchingGlobal = false,
+    hasNextPage = false,
+    isLoadingMore = false
+  } = {}, isLoading = false) {
     const systemYear = new Date().getFullYear();
     const maxYear = Math.max(systemYear, 2026);
     const yearsList = [];
@@ -327,6 +538,8 @@ export const Render = {
     const seasonInfo = Api.getSeasonInfo(currentYearNum);
     const hasPastSeasons = seasonInfo.pastSeasons.length > 0;
     const todayDay = new Date().getDay();
+    const hasSearch = Boolean(searchQuery && searchQuery.trim().length > 0);
+    const isGlobalSearch = hasSearch && searchScope === 'global' && searchQuery.trim().length >= 2;
 
     const headerHtml = `
       <div class="recent-releases-header">
@@ -402,21 +615,53 @@ export const Render = {
         </div>
 
         <div class="recent-info-badge">
-          ${isLoading ? 'Carregando...' : `${recentAnimes.length} animes encontrados`}
+          ${(isLoading || (isGlobalSearch && isSearchingGlobal && recentAnimes.length === 0))
+            ? 'Carregando...'
+            : `${recentAnimes.length} ${recentAnimes.length === 1 ? 'anime encontrado' : 'animes encontrados'}`}
         </div>
       </div>
     `;
 
+    const searchBannerHtml = hasSearch
+      ? this.createSearchScopeBannerHTML({
+          query: searchQuery,
+          scope: searchScope,
+          summaryText: isGlobalSearch
+            ? 'todos os anos e temporadas no catálogo global'
+            : 'filtrado apenas na aba/temporada atual'
+        })
+      : '';
+
     let contentHtml = '';
-    if (isLoading) {
+    if (isLoading || (isGlobalSearch && isSearchingGlobal && recentAnimes.length === 0)) {
       contentHtml = `
         <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 4.5rem 1rem; gap: 1rem; color: var(--text-secondary);">
           <div class="search-spinner" style="display: block; width: 34px; height: 34px; border-width: 3px; position: static; transform: none;"></div>
-          <p style="font-size: 0.95rem; font-weight: 500;">Buscando animes da temporada na API...</p>
+          <p style="font-size: 0.95rem; font-weight: 500;">
+            ${isGlobalSearch ? `Buscando "${this.escapeHTML(searchQuery)}" em todo o catálogo global...` : 'Buscando animes da temporada na API...'}
+          </p>
         </div>
       `;
     } else if (!recentAnimes || recentAnimes.length === 0) {
-      if (category === 'airing' && airingDay !== 'all') {
+      if (hasSearch) {
+        contentHtml = `
+          <div class="empty-state">
+            <div class="empty-icon">🔍</div>
+            <h3 class="empty-title">Nenhum anime encontrado para "${this.escapeHTML(searchQuery)}"</h3>
+            <p class="empty-desc">
+              ${searchScope === 'tab'
+                ? 'Esta busca está filtrando apenas a aba/temporada atual. Expanda para busca geral ou limpe o filtro.'
+                : 'Tente outro termo em inglês/japonês ou adicione manualmente.'}
+            </p>
+            <div style="display: flex; gap: 0.65rem; justify-content: center; flex-wrap: wrap;">
+              ${searchScope === 'tab'
+                ? '<button type="button" class="btn btn-primary" data-action="toggle-search-scope">Expandir para Busca Geral</button>'
+                : ''}
+              <button type="button" class="btn" data-action="clear-search">Limpar Busca</button>
+            </div>
+          </div>
+        `;
+      } else if (category === 'airing' && airingDay !== 'all') {
         contentHtml = `
           <div class="empty-state">
             <div class="empty-icon">📅</div>
@@ -438,15 +683,34 @@ export const Render = {
       }
     } else {
       contentHtml = `
+        ${isGlobalSearch && isSearchingGlobal ? `
+          <div class="search-loading-inline">
+            <div class="search-spinner inline-spinner"></div>
+            <span>Consultando catálogo global para "${this.escapeHTML(searchQuery)}"...</span>
+          </div>
+        ` : ''}
         <div class="anime-gallery-grid">
           ${recentAnimes.map(anime => this.createRecentCardHTML(anime, localAnimes)).join('')}
         </div>
+        ${isGlobalSearch && hasNextPage ? `
+          <div class="load-more-wrap">
+            <button
+              type="button"
+              class="btn btn-load-more"
+              data-action="load-more-global-search"
+              ${isLoadingMore ? 'disabled' : ''}
+            >
+              ${isLoadingMore ? '<span class="search-spinner inline-spinner"></span> Carregando mais...' : 'Carregar mais resultados'}
+            </button>
+          </div>
+        ` : ''}
       `;
     }
 
     container.innerHTML = `
       <div class="recent-releases-wrapper">
         ${headerHtml}
+        ${searchBannerHtml}
         ${contentHtml}
       </div>
     `;
@@ -456,21 +720,17 @@ export const Render = {
    * Creates a card for recent releases
    */
   createRecentCardHTML(anime, localAnimes) {
-    const localMatch = localAnimes.find(l => 
-      l.id === anime.id || 
-      (l.title && anime.title && l.title.toLowerCase() === anime.title.toLowerCase()) ||
-      (l.originalTitle && anime.originalTitle && l.originalTitle.toLowerCase() === anime.originalTitle.toLowerCase())
-    );
+    const localMatch = this.findLocalMatch(anime, localAnimes);
 
     const isAdded = Boolean(localMatch);
     const seasonText = [anime.season, anime.year].filter(Boolean).join(' ') || 'Recente';
     const totalEps = anime.totalEpisodes ? `${anime.totalEpisodes} eps` : 'Em exibição';
 
     return `
-      <div class="anime-card recent-anime-card" data-id="${isAdded ? localMatch.id : anime.id}" data-is-recent="true">
+      <div class="anime-card recent-anime-card" data-id="${this.escapeHTML(isAdded ? localMatch.id : anime.id)}" data-is-recent="true">
         <div class="anime-card-cover-wrap">
           <img 
-            src="${anime.coverImage || 'https://via.placeholder.com/300x450?text=Sem+Capa'}" 
+            src="${this.sanitizeUrl(anime.coverImage) || 'https://via.placeholder.com/300x450?text=Sem+Capa'}" 
             alt="${this.escapeHTML(anime.title)}" 
             class="anime-card-cover" 
             loading="lazy"
@@ -528,7 +788,23 @@ export const Render = {
   /**
    * Renders the informative Upcoming / Confirmed Future Animes view (Gallery or Table)
    */
-  renderUpcomingReleases(upcomingAnimes, localAnimes, container, { filter = 'all', format = 'all', sort = 'popularity', viewMode = 'gallery', hasNextPage = false, isLoadingMore = false } = {}, isLoading = false) {
+  renderUpcomingReleases(upcomingAnimes, localAnimes, container, {
+    filter = 'all',
+    format = 'all',
+    sort = 'popularity',
+    viewMode = 'gallery',
+    hasNextPage = false,
+    isLoadingMore = false,
+    searchQuery = '',
+    searchScope = 'global',
+    isSearchingGlobal = false,
+    globalFallbackAnimes = [],
+    globalHasNextPage = false,
+    isLoadingMoreGlobal = false
+  } = {}, isLoading = false) {
+    const hasSearch = Boolean(searchQuery && searchQuery.trim().length > 0);
+    const isGlobalSearch = hasSearch && searchScope === 'global' && searchQuery.trim().length >= 2;
+
     const headerHtml = `
       <div class="recent-releases-header">
         <div class="recent-controls-left">
@@ -566,64 +842,126 @@ export const Render = {
         </div>
 
         <div class="recent-info-badge">
-          ${isLoading ? 'Carregando...' : `${upcomingAnimes.length} animes futuros`}
+          ${(isLoading || (isGlobalSearch && isSearchingGlobal && upcomingAnimes.length === 0 && globalFallbackAnimes.length === 0))
+            ? 'Carregando...'
+            : `${upcomingAnimes.length} animes futuros`}
         </div>
       </div>
     `;
 
+    const searchBannerHtml = hasSearch
+      ? this.createSearchScopeBannerHTML({
+          query: searchQuery,
+          scope: searchScope,
+          summaryText: isGlobalSearch
+            ? 'todos os anúncios futuros e catálogo global'
+            : 'filtrado apenas nos itens carregados em Em Breve'
+        })
+      : '';
+
     let contentHtml = '';
-    if (isLoading) {
+    if (isLoading || (isGlobalSearch && isSearchingGlobal && upcomingAnimes.length === 0 && globalFallbackAnimes.length === 0)) {
       contentHtml = `
         <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 4.5rem 1rem; gap: 1rem; color: var(--text-secondary);">
           <div class="search-spinner" style="display: block; width: 34px; height: 34px; border-width: 3px; position: static; transform: none;"></div>
           <p style="font-size: 0.95rem; font-weight: 500;">Buscando anúncios e previsões futuras na API...</p>
         </div>
       `;
-    } else if (!upcomingAnimes || upcomingAnimes.length === 0) {
+    } else if ((!upcomingAnimes || upcomingAnimes.length === 0) && (!isGlobalSearch || (!isSearchingGlobal && globalFallbackAnimes.length === 0))) {
       contentHtml = `
         <div class="empty-state">
           <div class="empty-icon">🗓️</div>
           <h3 class="empty-title">Nenhum anime futuro encontrado</h3>
           <p class="empty-desc">Tente alterar o filtro de data, formato ou limpar a barra de busca.</p>
-          <button type="button" class="btn btn-primary" data-action="reset-upcoming-filters">
-            Ver Todos Confirmados
-          </button>
+          <div style="display: flex; gap: 0.65rem; justify-content: center; flex-wrap: wrap;">
+            ${hasSearch ? '<button type="button" class="btn" data-action="clear-search">Limpar Busca</button>' : ''}
+            <button type="button" class="btn btn-primary" data-action="reset-upcoming-filters">
+              Ver Todos Confirmados
+            </button>
+          </div>
         </div>
       `;
-    } else if (viewMode === 'table') {
+    } else if (upcomingAnimes.length > 0) {
+      if (viewMode === 'table') {
+        contentHtml = `
+          <div class="anime-table-container">
+            <table class="anime-table upcoming-table">
+              <thead>
+                <tr>
+                  <th>Anime / Título</th>
+                  <th style="width: 175px;">Previsão / Data</th>
+                  <th style="width: 155px;">Formato / Origem</th>
+                  <th style="width: 145px;">Estúdio</th>
+                  <th style="width: 105px;">Episódios</th>
+                  <th>Gêneros</th>
+                  <th style="width: 165px; text-align: right;">Links / Lista</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${upcomingAnimes.map(anime => this.createUpcomingRowHTML(anime, localAnimes)).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      } else {
+        contentHtml = `
+          <div class="anime-gallery-grid">
+            ${upcomingAnimes.map(anime => this.createUpcomingCardHTML(anime, localAnimes)).join('')}
+          </div>
+        `;
+      }
+    } else if (isGlobalSearch) {
       contentHtml = `
-        <div class="anime-table-container">
-          <table class="anime-table upcoming-table">
-            <thead>
-              <tr>
-                <th>Anime / Título</th>
-                <th style="width: 175px;">Previsão / Data</th>
-                <th style="width: 155px;">Formato / Origem</th>
-                <th style="width: 145px;">Estúdio</th>
-                <th style="width: 105px;">Episódios</th>
-                <th>Gêneros</th>
-                <th style="width: 165px; text-align: right;">Links / Lista</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${upcomingAnimes.map(anime => this.createUpcomingRowHTML(anime, localAnimes)).join('')}
-            </tbody>
-          </table>
+        <div class="search-empty-inline">
+          Nenhum lançamento futuro encontrado para <strong>"${this.escapeHTML(searchQuery)}"</strong>. Veja abaixo os resultados no catálogo geral:
         </div>
       `;
-    } else {
-      contentHtml = `
-        <div class="anime-gallery-grid">
-          ${upcomingAnimes.map(anime => this.createUpcomingCardHTML(anime, localAnimes)).join('')}
-        </div>
+    }
+
+    let globalFallbackHtml = '';
+    if (isGlobalSearch && !isLoading && (globalFallbackAnimes.length > 0 || (isSearchingGlobal && upcomingAnimes.length > 0))) {
+      globalFallbackHtml = `
+        <section class="search-section">
+          <div class="search-section-header">
+            <h3 class="search-section-title">🌐 Outros Animes no Catálogo Geral</h3>
+            <span class="search-section-count">
+              ${isSearchingGlobal && globalFallbackAnimes.length === 0
+                ? 'Buscando...'
+                : `${globalFallbackAnimes.length} ${globalFallbackAnimes.length === 1 ? 'resultado' : 'resultados'}`}
+            </span>
+          </div>
+          ${isSearchingGlobal && globalFallbackAnimes.length === 0 ? `
+            <div class="search-loading-inline">
+              <div class="search-spinner inline-spinner"></div>
+              <span>Consultando catálogo geral para "${this.escapeHTML(searchQuery)}"...</span>
+            </div>
+          ` : `
+            <div class="anime-gallery-grid">
+              ${globalFallbackAnimes.map(anime => this.createRecentCardHTML(anime, localAnimes)).join('')}
+            </div>
+            ${globalHasNextPage ? `
+              <div class="load-more-wrap">
+                <button
+                  type="button"
+                  class="btn btn-load-more"
+                  data-action="load-more-global-search"
+                  ${isLoadingMoreGlobal ? 'disabled' : ''}
+                >
+                  ${isLoadingMoreGlobal ? '<span class="search-spinner inline-spinner"></span> Carregando mais...' : 'Carregar mais resultados'}
+                </button>
+              </div>
+            ` : ''}
+          `}
+        </section>
       `;
     }
 
     container.innerHTML = `
       <div class="recent-releases-wrapper">
         ${headerHtml}
+        ${searchBannerHtml}
         ${contentHtml}
-        ${!isLoading && hasNextPage ? `
+        ${!isLoading && !hasSearch && hasNextPage ? `
           <div class="load-more-wrap">
             <button
               type="button"
@@ -635,6 +973,7 @@ export const Render = {
             </button>
           </div>
         ` : ''}
+        ${globalFallbackHtml}
       </div>
     `;
   },
@@ -643,11 +982,7 @@ export const Render = {
    * Creates a gallery card for an upcoming anime with informative metadata below the cover
    */
   createUpcomingCardHTML(anime, localAnimes) {
-    const localMatch = localAnimes.find(l =>
-      l.id === anime.id ||
-      (l.title && anime.title && l.title.toLowerCase() === anime.title.toLowerCase()) ||
-      (l.originalTitle && anime.originalTitle && l.originalTitle.toLowerCase() === anime.originalTitle.toLowerCase())
-    );
+    const localMatch = this.findLocalMatch(anime, localAnimes);
     const isAdded = Boolean(localMatch);
     const dateInfo = formatUpcomingDate(anime);
     const studioText = anime.studio && anime.studio !== 'Desconhecido'
@@ -752,11 +1087,7 @@ export const Render = {
    * Creates an informative row for an upcoming / announced anime
    */
   createUpcomingRowHTML(anime, localAnimes) {
-    const localMatch = localAnimes.find(l =>
-      l.id === anime.id ||
-      (l.title && anime.title && l.title.toLowerCase() === anime.title.toLowerCase()) ||
-      (l.originalTitle && anime.originalTitle && l.originalTitle.toLowerCase() === anime.originalTitle.toLowerCase())
-    );
+    const localMatch = this.findLocalMatch(anime, localAnimes);
     const isAdded = Boolean(localMatch);
     const dateInfo = formatUpcomingDate(anime);
     const studioText = anime.studio && anime.studio !== 'Desconhecido'

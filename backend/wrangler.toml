@@ -13,7 +13,9 @@ binding = "DB"
 database_name = "animelist-db"
 database_id = "2dc3038c-9384-494c-badf-25a87f5be03f" # Preenchido com: npx wrangler d1 create animelist-db
 
-# Variáveis de Ambiente e Segredos (configure com: npx wrangler secret put JWT_SECRET)
+# Variáveis de Ambiente e Segredos (configure o JWT_SECRET com: npx wrangler secret put JWT_SECRET)
 [vars]
 CORS_ORIGIN = "*"
+# Cole aqui o Client ID do Google Cloud Console (ex: "1234567890-abc.apps.googleusercontent.com")
+GOOGLE_CLIENT_ID = ""
 
